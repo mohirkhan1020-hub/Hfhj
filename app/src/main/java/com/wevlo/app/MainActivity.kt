@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import android.view.GestureDetector
+import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
@@ -338,7 +339,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun WevloTubeApp(player: ExoPlayer) {
-        // স্ট্রিম এরর বা ভিডিও কোডেক সাপোর্ট না করলে অটো Fallback (যেন শুধু অডিও না বাজে)
+        // স্ট্রিম এরর বা ভিডিও কোডেক সাপোর্ট না করলে অটো Fallback
         DisposableEffect(player) {
             val fallbackListener = object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
@@ -352,7 +353,6 @@ class MainActivity : ComponentActivity() {
                         val hasVideoGroup = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }
                         val hasSelectedVideo = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
                         if (hasVideoGroup && !hasSelectedVideo) {
-                            // হার্ডওয়্যার ডিকোডার এই ভিডিও কোডেক চালাতে পারেনি -> অটো H.264/Muxed-এ সুইচ
                             tryFallbackStream(player.currentPosition)
                         }
                     }
@@ -360,6 +360,16 @@ class MainActivity : ComponentActivity() {
             }
             player.addListener(fallbackListener)
             onDispose { player.removeListener(fallbackListener) }
+        }
+
+        // ৩.৫ সেকেন্ডের Video Watchdog: অডিও চলার পরেও ভিডিও ফ্রেম না এলে অটো Muxed/HLS-এ সুইচ
+        LaunchedEffect(activeVideoId, currentQualityLabel, isAudioOnlyMode, isPlayingNow, isPlayerVisible) {
+            if (!hasActiveMedia || isAudioOnlyMode || !isPlayingNow || !isPlayerVisible) return@LaunchedEffect
+            delay(3500)
+            val p = BgPlaybackService.player ?: return@LaunchedEffect
+            if (p.isPlaying && p.videoSize.width == 0 && !isAudioOnlyMode && isPlayerVisible) {
+                tryFallbackStream(p.currentPosition)
+            }
         }
 
         // লাইভ সার্চ সাজেশন (Debounce)
@@ -1177,25 +1187,28 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    @SuppressLint("ClickableViewAccessibility")
+    @SuppressLint("ClickableViewAccessibility", "InflateParams")
     @androidx.annotation.OptIn(UnstableApi::class)
     @Composable
     private fun NativeVideoPlayerBox(player: ExoPlayer, modifier: Modifier) {
-        var localPv by remember { mutableStateOf<PlayerView?>(null) }
+        val pvHolder = remember { arrayOfNulls<PlayerView>(1) }
 
         DisposableEffect(player) {
             onDispose {
-                localPv?.player = null
-                if (playerViewRef === localPv) {
+                pvHolder[0]?.player = null
+                if (playerViewRef === pvHolder[0]) {
                     playerViewRef = null
                 }
+                pvHolder[0] = null
             }
         }
 
         Box(modifier = modifier.background(Color.Black)) {
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
+                    val pv = LayoutInflater.from(ctx).inflate(R.layout.wevlo_player_view, null, false) as PlayerView
+                    pv.apply {
+                        keepScreenOn = true
                         resizeMode = if (isZoomed) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
                         controllerShowTimeoutMs = 2500
                         setKeepContentOnPlayerReset(true)
@@ -1205,7 +1218,7 @@ class MainActivity : ComponentActivity() {
                         setFullscreenButtonClickListener { shouldEnter -> toggleFullscreen(shouldEnter) }
                         this.player = player
                         attachGestureDetector(this)
-                        localPv = this
+                        pvHolder[0] = this
                         playerViewRef = this
                     }
                 },
@@ -1213,7 +1226,7 @@ class MainActivity : ComponentActivity() {
                     if (pv.player !== player) pv.player = player
                     pv.resizeMode = if (isZoomed) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
                     pv.useController = !isPipMode && !isTouchLocked
-                    localPv = pv
+                    pvHolder[0] = pv
                     playerViewRef = pv
                 },
                 modifier = Modifier.fillMaxSize()
@@ -1752,7 +1765,6 @@ class MainActivity : ComponentActivity() {
 
         val p = BgPlaybackService.player
         if (bgPlayEnabled && p != null && p.isPlaying) {
-            // শুধু ভিউ থেকে ডিসকানেক্ট করা হচ্ছে, ভিডিও ট্র্যাক নষ্ট করা হচ্ছে না
             playerViewRef?.player = null
         } else {
             p?.pause()
