@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -131,6 +132,22 @@ fun ShimmerVideoList() {
                 }
             }
         }
+    }
+}
+
+@Composable
+fun LoadMoreFooter() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 18.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        CircularProgressIndicator(
+            color = AccentRed,
+            strokeWidth = 2.5.dp,
+            modifier = Modifier.size(26.dp)
+        )
     }
 }
 
@@ -232,10 +249,11 @@ fun ProVideoCard(video: VideoItemUi, onClick: () -> Unit) {
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(3.dp))
+                val formattedDate = YouTubeBackend.formatUploadDate(video.uploadDate)
                 val meta = buildList {
                     if (video.channelName.isNotBlank()) add(video.channelName)
                     if (video.viewCount > 0) add("${YouTubeBackend.formatCount(video.viewCount)} views")
-                    if (!video.uploadDate.isNullOrBlank()) add(video.uploadDate)
+                    if (!formattedDate.isNullOrBlank()) add(formattedDate)
                 }.joinToString("  •  ")
                 Text(
                     meta,
@@ -669,7 +687,7 @@ fun DownloadPickerDialog(
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Text("HD Video ($bestHdLabel MP4)", color = AccentGreen, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Text("MediaMuxer Merge • High Quality", color = TextSecondary, fontSize = 11.sp)
+                            Text("Chunked Anti-Drop • MediaMuxer", color = TextSecondary, fontSize = 11.sp)
                         }
                     }
                 }
@@ -684,7 +702,7 @@ fun DownloadPickerDialog(
                         Icon(Icons.Rounded.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(10.dp))
                         Column {
-                            Text("Standard Video (360p MP4)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text("Standard Video (Muxed MP4)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                             Text("Fast Download • System Manager", color = TextSecondary, fontSize = 11.sp)
                         }
                     }
