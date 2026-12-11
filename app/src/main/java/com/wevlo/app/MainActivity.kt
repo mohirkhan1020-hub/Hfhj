@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,7 +40,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -56,23 +56,27 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbUp
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.ZoomOutMap
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -89,13 +93,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
@@ -119,19 +123,8 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
-import org.json.JSONArray
-import org.json.JSONObject
 import java.util.concurrent.Executors
 import kotlin.math.abs
-
-private val BgDark = Color(0xFF0B0B0F)
-private val SurfaceDark = Color(0xFF14141C)
-private val CardDark = Color(0xFF1C1C26)
-private val ChipBorder = Color(0xFF2E2E3E)
-private val AccentRed = Color(0xFFFF2E4C)
-private val AccentGreen = Color(0xFF4ADE80)
-private val AccentBlue = Color(0xFF60A5FA)
-private val TextSecondary = Color(0xFFA1A1B5)
 
 class MainActivity : ComponentActivity() {
 
@@ -141,6 +134,9 @@ class MainActivity : ComponentActivity() {
     private var selectedTab by mutableIntStateOf(0)
     private var selectedCategory by mutableStateOf("Popular")
     private var searchQuery by mutableStateOf("")
+    private var searchSuggestions by mutableStateOf<List<String>>(emptyList())
+    private var showSuggestions by mutableStateOf(false)
+
     private var homeVideos by mutableStateOf<List<VideoItemUi>>(emptyList())
     private var searchVideos by mutableStateOf<List<VideoItemUi>>(emptyList())
     private var historyVideos by mutableStateOf<List<VideoItemUi>>(emptyList())
@@ -148,14 +144,18 @@ class MainActivity : ComponentActivity() {
     private var feedError by mutableStateOf<String?>(null)
 
     private var isPlayerVisible by mutableStateOf(false)
+    private var hasActiveMedia by mutableStateOf(false)
     private var isPlayingNow by mutableStateOf(false)
     private var isLoadingStream by mutableStateOf(false)
+
     private var activeVideoId by mutableStateOf<String?>(null)
     private var activeTitle by mutableStateOf("WevloTube")
     private var activeChannel by mutableStateOf("")
     private var activeAvatarUrl by mutableStateOf<String?>(null)
+    private var activeThumbnailUrl by mutableStateOf<String?>(null)
     private var activeViewsText by mutableStateOf("")
     private var activeDescription by mutableStateOf("")
+    private var activeDurationSec by mutableLongStateOf(0L)
     private var activeVotesText by mutableStateOf<String?>(null)
     private var activeDislikesText by mutableStateOf<String?>(null)
     private var sponsorCount by mutableIntStateOf(0)
@@ -163,7 +163,12 @@ class MainActivity : ComponentActivity() {
 
     private var availableQualities by mutableStateOf<List<VideoQualityOption>>(emptyList())
     private var currentQualityLabel by mutableStateOf("Auto")
+    private var activeAudioOnlyUrl by mutableStateOf<String?>(null)
+    private var isAudioOnlyMode by mutableStateOf(false)
+    private var lastVideoOption by mutableStateOf<VideoQualityOption?>(null)
+
     private var currentSpeed by mutableFloatStateOf(1.0f)
+    private var playbackProgress by mutableFloatStateOf(0f)
     private var isFullscreen by mutableStateOf(false)
     private var isPipMode by mutableStateOf(false)
     private var isTouchLocked by mutableStateOf(false)
@@ -172,6 +177,8 @@ class MainActivity : ComponentActivity() {
     private var autoPlayNext by mutableStateOf(true)
     private var bgPlayEnabled by mutableStateOf(true)
     private var showDescription by mutableStateOf(false)
+
+    private var sleepRemainingSec by mutableStateOf<Int?>(null)
 
     private var availableSubtitles by mutableStateOf<List<SubtitleOption>>(emptyList())
     private var currentSubtitleLabel by mutableStateOf("Off")
@@ -183,13 +190,18 @@ class MainActivity : ComponentActivity() {
     private var bestMuxedUrl by mutableStateOf<String?>(null)
     private var bestAudioM4aUrl by mutableStateOf<String?>(null)
     private var downloadStatusText by mutableStateOf<String?>(null)
+    private var downloadProgress by mutableFloatStateOf(0f)
 
     private var showQualityDialog by mutableStateOf(false)
     private var showSpeedDialog by mutableStateOf(false)
     private var showSubtitleDialog by mutableStateOf(false)
     private var showDownloadDialog by mutableStateOf(false)
+    private var showSleepTimerDialog by mutableStateOf(false)
+
     private var gestureText by mutableStateOf<String?>(null)
-    private var gestureTriggerTime by mutableStateOf(0L)
+    private var gestureProgress by mutableStateOf<Float?>(null)
+    private var gestureType by mutableStateOf("seek")
+    private var gestureTriggerTime by mutableLongStateOf(0L)
 
     @Volatile
     private var sponsorSegments: List<SponsorSegment> = emptyList()
@@ -208,6 +220,11 @@ class MainActivity : ComponentActivity() {
         YouTubeBackend.init()
         val player = BgPlaybackService.ensurePlayer(applicationContext)
         isPlayingNow = player.isPlaying
+        if (player.currentMediaItem != null) {
+            hasActiveMedia = true
+            activeTitle = BgPlaybackService.currentTitle
+            activeChannel = BgPlaybackService.currentChannel
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -225,15 +242,23 @@ class MainActivity : ComponentActivity() {
         }
 
         BgPlaybackService.onIsPlayingChanged = { playing ->
-            runOnUiThread { isPlayingNow = playing }
+            runOnUiThread {
+                isPlayingNow = playing
+                if (!playing) persistCurrentPlaybackPosition()
+            }
         }
 
         BgPlaybackService.onCloseFromNotification = {
-            runOnUiThread { isPlayerVisible = false }
+            runOnUiThread {
+                persistCurrentPlaybackPosition()
+                isPlayerVisible = false
+                hasActiveMedia = false
+            }
         }
 
         BgPlaybackService.onPlaybackEnded = {
             runOnUiThread {
+                markActiveVideoFinished()
                 if (autoPlayNext && !isLooping && relatedVideos.isNotEmpty()) {
                     val next = relatedVideos.first()
                     Toast.makeText(this, "Up Next: ${next.title}", Toast.LENGTH_SHORT).show()
@@ -242,7 +267,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        loadHistoryFromPrefs()
+        historyVideos = WatchHistoryStore.load(this)
         loadFeedForCategory(selectedCategory)
         handleIncomingIntent(intent)
 
@@ -278,24 +303,57 @@ class MainActivity : ComponentActivity() {
         val urlMatch = Regex("https?://\\S+").find(text)?.value ?: text
         val videoId = YouTubeBackend.extractYouTubeVideoId(urlMatch)
         if (videoId != null) {
-            playYouTubeById(videoId, "Shared Video", "", null)
+            playYouTubeById(videoId, "Loading Video...", "", null, null)
         }
     }
 
     @Composable
     private fun WevloTubeApp(player: ExoPlayer) {
-        LaunchedEffect(activeVideoId, activeCues) {
+        // লাইভ সার্চ সাজেশন (Debounce সহ)
+        LaunchedEffect(searchQuery) {
+            val q = searchQuery.trim()
+            if (q.length < 2) {
+                searchSuggestions = emptyList()
+                return@LaunchedEffect
+            }
+            delay(280)
+            executor.execute {
+                val sugs = YouTubeBackend.fetchSearchSuggestions(q)
+                runOnUiThread {
+                    if (searchQuery.trim() == q) {
+                        searchSuggestions = sugs
+                    }
+                }
+            }
+        }
+
+        // SponsorBlock, সাবটাইটেল ও প্রোগ্রেস আপডেট লুপ
+        LaunchedEffect(activeVideoId, activeCues, hasActiveMedia) {
+            var tickCount = 0
             while (true) {
-                if (player.isPlaying) {
-                    val pos = player.currentPosition
-                    for (seg in sponsorSegments) {
-                        if (pos in seg.startMs until (seg.endMs - 400) && lastSkippedEndMs != seg.endMs) {
-                            lastSkippedEndMs = seg.endMs
-                            player.seekTo(seg.endMs)
-                            showGesture("Skipped ${seg.category}")
-                            break
+                if (hasActiveMedia) {
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    val dur = player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: (activeDurationSec * 1000L)
+                    if (dur > 0) {
+                        playbackProgress = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                    }
+
+                    if (player.isPlaying) {
+                        for (seg in sponsorSegments) {
+                            if (pos in seg.startMs until (seg.endMs - 400) && lastSkippedEndMs != seg.endMs) {
+                                lastSkippedEndMs = seg.endMs
+                                player.seekTo(seg.endMs)
+                                showGesture("Skipped ${seg.category}", null, "seek")
+                                break
+                            }
+                        }
+
+                        tickCount++
+                        if (tickCount % 20 == 0) { // প্রতি ৫ সেকেন্ডে পজিশন সেভ
+                            persistCurrentPlaybackPosition()
                         }
                     }
+
                     if (activeCues.isNotEmpty()) {
                         val cue = activeCues.firstOrNull { pos in it.startMs..it.endMs }
                         currentSubtitleText = cue?.text ?: ""
@@ -307,20 +365,36 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        // Sleep Timer কাউন্টডাউন লুপ
+        LaunchedEffect(sleepRemainingSec) {
+            val rem = sleepRemainingSec ?: return@LaunchedEffect
+            if (rem <= 0) {
+                player.pause()
+                sleepRemainingSec = null
+                Toast.makeText(this@MainActivity, "Sleep Timer: Playback Paused", Toast.LENGTH_LONG).show()
+                return@LaunchedEffect
+            }
+            delay(1000)
+            sleepRemainingSec = rem - 1
+        }
+
+        // জেসচার ওভারলে অটো-হাইড
         LaunchedEffect(gestureTriggerTime) {
             if (gestureText != null) {
                 delay(950)
                 if (System.currentTimeMillis() - gestureTriggerTime >= 900) {
                     gestureText = null
+                    gestureProgress = null
                 }
             }
         }
 
         BackHandler {
             when {
-                isTouchLocked -> showGesture("Locked — Tap Unlock")
+                isTouchLocked -> showGesture("Locked — Tap Unlock", null, "seek")
                 isFullscreen -> toggleFullscreen(false)
                 isPlayerVisible -> isPlayerVisible = false
+                showSuggestions -> showSuggestions = false
                 selectedTab != 0 -> selectedTab = 0
                 else -> finish()
             }
@@ -395,22 +469,155 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    if (!isPlayerVisible && player.currentMediaItem != null) {
-                        MiniPlayerBar(
-                            player = player,
+                    if (!isPlayerVisible && hasActiveMedia) {
+                        ProMiniPlayerBar(
+                            title = activeTitle,
+                            channel = activeChannel,
+                            thumbnailUrl = activeThumbnailUrl,
+                            isPlaying = isPlayingNow,
+                            isAudioOnly = isAudioOnlyMode,
+                            progressFraction = playbackProgress,
+                            hasNext = relatedVideos.isNotEmpty(),
+                            onExpand = { isPlayerVisible = true },
+                            onTogglePlay = { if (player.isPlaying) player.pause() else player.play() },
+                            onNext = {
+                                relatedVideos.firstOrNull()?.let { playVideoItem(it) }
+                            },
+                            onClose = { closePlayer() },
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(8.dp)
+                                .padding(horizontal = 8.dp, vertical = 8.dp)
                         )
                     }
                 }
             }
         }
 
-        if (showQualityDialog) QualityPickerDialog()
-        if (showSpeedDialog) SpeedPickerDialog()
-        if (showSubtitleDialog) SubtitlePickerDialog()
-        if (showDownloadDialog) DownloadPickerDialog()
+        if (showQualityDialog) {
+            QualityPickerDialog(
+                qualities = availableQualities,
+                currentQualityLabel = currentQualityLabel,
+                isAudioOnlyMode = isAudioOnlyMode,
+                hasAudioOnly = activeAudioOnlyUrl != null,
+                onSelectQuality = { opt ->
+                    val pos = player.currentPosition
+                    isAudioOnlyMode = false
+                    startOptionInPlayer(opt, pos)
+                    showQualityDialog = false
+                },
+                onSelectAudioOnly = {
+                    switchToAudioOnly(player.currentPosition)
+                    showQualityDialog = false
+                },
+                onDismiss = { showQualityDialog = false }
+            )
+        }
+
+        if (showSpeedDialog) {
+            SpeedPickerDialog(
+                currentSpeed = currentSpeed,
+                onSelectSpeed = { sp ->
+                    currentSpeed = sp
+                    player.setPlaybackSpeed(sp)
+                    showSpeedDialog = false
+                },
+                onDismiss = { showSpeedDialog = false }
+            )
+        }
+
+        if (showSubtitleDialog) {
+            SubtitlePickerDialog(
+                subtitles = availableSubtitles,
+                currentSubtitleLabel = currentSubtitleLabel,
+                onDisable = {
+                    currentSubtitleLabel = "Off"
+                    activeCues = emptyList()
+                    currentSubtitleText = ""
+                    showSubtitleDialog = false
+                },
+                onSelect = { sub ->
+                    currentSubtitleLabel = sub.label
+                    executor.execute {
+                        val parsed = YouTubeBackend.fetchAndParseVtt(sub.url)
+                        runOnUiThread { activeCues = parsed }
+                    }
+                    showSubtitleDialog = false
+                },
+                onDismiss = { showSubtitleDialog = false }
+            )
+        }
+
+        if (showSleepTimerDialog) {
+            SleepTimerDialog(
+                remainingMinutes = sleepRemainingSec?.let { (it + 59) / 60 },
+                onSetMinutes = { mins ->
+                    sleepRemainingSec = mins?.times(60)
+                    showSleepTimerDialog = false
+                    val msg = if (mins == null) "Sleep Timer Off" else "Sleep Timer: $mins minutes"
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                },
+                onDismiss = { showSleepTimerDialog = false }
+            )
+        }
+
+        if (showDownloadDialog) {
+            DownloadPickerDialog(
+                bestHdVideoUrl = bestHdVideoUrl,
+                bestHdLabel = bestHdLabel,
+                bestMuxedUrl = bestMuxedUrl,
+                bestAudioM4aUrl = bestAudioM4aUrl,
+                onDownloadHd = {
+                    showDownloadDialog = false
+                    val vUrl = bestHdVideoUrl ?: return@DownloadPickerDialog
+                    val aUrl = bestAudioM4aUrl ?: return@DownloadPickerDialog
+                    executor.execute {
+                        YouTubeBackend.downloadAndMuxHdMp4(
+                            context = applicationContext,
+                            videoUrl = vUrl,
+                            audioUrl = aUrl,
+                            title = activeTitle,
+                            onProgress = { msg, pct ->
+                                runOnUiThread {
+                                    downloadStatusText = msg
+                                    downloadProgress = pct
+                                }
+                            },
+                            onDone = { fileName ->
+                                runOnUiThread {
+                                    Toast.makeText(this@MainActivity, "Saved HD: Downloads/$fileName", Toast.LENGTH_LONG).show()
+                                }
+                            },
+                            onError = { err ->
+                                runOnUiThread {
+                                    Toast.makeText(this@MainActivity, "HD Error: $err", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        )
+                    }
+                },
+                onDownloadMuxed = {
+                    showDownloadDialog = false
+                    val url = bestMuxedUrl ?: return@DownloadPickerDialog
+                    try {
+                        val name = YouTubeBackend.startSystemDownload(this@MainActivity, url, activeTitle, "mp4")
+                        Toast.makeText(this@MainActivity, "Downloading Downloads/$name", Toast.LENGTH_LONG).show()
+                    } catch (e: Exception) {
+                        Toast.makeText(this@MainActivity, "Error: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onDownloadAudio = {
+                    showDownloadDialog = false
+                    val url = bestAudioM4aUrl ?: return@DownloadPickerDialog
+                    try {
+                        val name = YouTubeBackend.startSystemDownload(this@MainActivity, url, activeTitle, "m4a")
+                        Toast.makeText(this@MainActivity, "Downloading Downloads/$name", Toast.LENGTH_LONG).show()
+                    } catch (e: Exception) {
+                        Toast.makeText(this@MainActivity, "Error: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onDismiss = { showDownloadDialog = false }
+            )
+        }
     }
 
     @Composable
@@ -440,7 +647,7 @@ class MainActivity : ComponentActivity() {
                     border = BorderStroke(1.dp, Color(0xFF22543D))
                 ) {
                     Text(
-                        "AD-FREE",
+                        "PRO • AD-FREE",
                         color = AccentGreen,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -483,7 +690,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            VideoListBody(homeVideos, isLoadingFeed, feedError, "লোড হচ্ছে...")
+            VideoListBody(
+                videos = homeVideos,
+                isLoading = isLoadingFeed,
+                error = feedError,
+                emptyText = "লোড হচ্ছে...",
+                onRetry = { loadFeedForCategory(selectedCategory) }
+            )
         }
     }
 
@@ -493,20 +706,36 @@ class MainActivity : ComponentActivity() {
         Column(modifier = Modifier.fillMaxSize()) {
             OutlinedTextField(
                 value = searchQuery,
-                onValueChange = { searchQuery = it },
+                onValueChange = {
+                    searchQuery = it
+                    showSuggestions = it.isNotBlank()
+                },
                 placeholder = { Text("Search YouTube (Ad-Free)...", color = TextSecondary) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = {
                     keyboardController?.hide()
+                    showSuggestions = false
                     if (searchQuery.isNotBlank()) performSearch(searchQuery.trim())
                 }),
                 trailingIcon = {
-                    IconButton(onClick = {
-                        keyboardController?.hide()
-                        if (searchQuery.isNotBlank()) performSearch(searchQuery.trim())
-                    }) {
-                        Icon(Icons.Rounded.Search, contentDescription = "Search", tint = AccentRed)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = {
+                                searchQuery = ""
+                                searchSuggestions = emptyList()
+                                showSuggestions = false
+                            }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = TextSecondary)
+                            }
+                        }
+                        IconButton(onClick = {
+                            keyboardController?.hide()
+                            showSuggestions = false
+                            if (searchQuery.isNotBlank()) performSearch(searchQuery.trim())
+                        }) {
+                            Icon(Icons.Rounded.Search, contentDescription = "Search", tint = AccentRed)
+                        }
                     }
                 },
                 colors = OutlinedTextFieldDefaults.colors(
@@ -520,9 +749,40 @@ class MainActivity : ComponentActivity() {
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(12.dp)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
             )
-            VideoListBody(searchVideos, isLoadingFeed, feedError, "উপরের বক্সে যেকোনো ভিডিও সার্চ করুন")
+
+            if (showSuggestions && searchSuggestions.isNotEmpty()) {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    items(searchSuggestions) { sug ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    searchQuery = sug
+                                    showSuggestions = false
+                                    keyboardController?.hide()
+                                    performSearch(sug)
+                                }
+                                .padding(horizontal = 18.dp, vertical = 13.dp)
+                        ) {
+                            Icon(Icons.Rounded.Search, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Text(sug, color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        HorizontalDivider(color = Color(0xFF1E1E2A))
+                    }
+                }
+            } else {
+                VideoListBody(
+                    videos = searchVideos,
+                    isLoading = isLoadingFeed,
+                    error = feedError,
+                    emptyText = "উপরের বক্সে যেকোনো ভিডিও সার্চ করুন",
+                    onRetry = { if (searchQuery.isNotBlank()) performSearch(searchQuery.trim()) }
+                )
+            }
         }
     }
 
@@ -538,14 +798,23 @@ class MainActivity : ComponentActivity() {
                 Text("Watch History", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f))
                 if (historyVideos.isNotEmpty()) {
-                    TextButton(onClick = { clearHistory() }) {
+                    TextButton(onClick = {
+                        historyVideos = emptyList()
+                        WatchHistoryStore.clear(this@MainActivity)
+                    }) {
                         Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = AccentRed)
                         Spacer(Modifier.width(4.dp))
                         Text("Clear", color = AccentRed)
                     }
                 }
             }
-            VideoListBody(historyVideos, false, null, "এখনো কোনো ভিডিও দেখা হয়নি")
+            VideoListBody(
+                videos = historyVideos,
+                isLoading = false,
+                error = null,
+                emptyText = "এখনো কোনো ভিডিও দেখা হয়নি",
+                onRetry = null
+            )
         }
     }
 
@@ -554,110 +823,42 @@ class MainActivity : ComponentActivity() {
         videos: List<VideoItemUi>,
         isLoading: Boolean,
         error: String?,
-        emptyText: String
+        emptyText: String,
+        onRetry: (() -> Unit)?
     ) {
+        val progressMap = historyVideos.associateBy({ it.id }, { it.lastPositionMs })
+        val mergedVideos = videos.map { v ->
+            val saved = progressMap[v.id] ?: v.lastPositionMs
+            if (saved > 0L) v.copy(lastPositionMs = saved) else v
+        }
+
         when {
-            isLoading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = AccentRed)
+            isLoading -> ShimmerVideoList()
+            error != null && mergedVideos.isEmpty() -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                    Text(error, color = TextSecondary, textAlign = TextAlign.Center)
+                    if (onRetry != null) {
+                        Spacer(Modifier.height(12.dp))
+                        Button(
+                            onClick = onRetry,
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentRed)
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry")
+                        }
+                    }
+                }
             }
-            error != null && videos.isEmpty() -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(error, color = TextSecondary, textAlign = TextAlign.Center, modifier = Modifier.padding(24.dp))
-            }
-            videos.isEmpty() -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            mergedVideos.isEmpty() -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(emptyText, color = TextSecondary)
             }
             else -> LazyColumn(
-                contentPadding = PaddingValues(bottom = 80.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                contentPadding = PaddingValues(bottom = if (hasActiveMedia) 92.dp else 20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                items(videos, key = { it.id }) { video ->
-                    VideoCard(video) { playVideoItem(video) }
-                }
-            }
-        }
-    }
-
-    @Composable
-    private fun VideoCard(video: VideoItemUi, onClick: () -> Unit) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onClick() }
-                .padding(horizontal = 12.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(CardDark)
-            ) {
-                AsyncImage(
-                    model = video.thumbnailUrl,
-                    contentDescription = video.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Surface(
-                    color = Color(0xCC000000),
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(8.dp)
-                ) {
-                    Text(
-                        text = YouTubeBackend.formatDuration(video.durationSec),
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            Row(verticalAlignment = Alignment.Top) {
-                if (!video.avatarUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = video.avatarUrl,
-                        contentDescription = video.channelName,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(CardDark)
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(CardDark),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(video.channelName.take(1).uppercase(), color = AccentRed, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                Spacer(Modifier.width(12.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = video.title,
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    val meta = buildList {
-                        if (video.channelName.isNotBlank()) add(video.channelName)
-                        if (video.viewCount > 0) add("${YouTubeBackend.formatCount(video.viewCount)} views")
-                        if (!video.uploadDate.isNullOrBlank()) add(video.uploadDate)
-                    }.joinToString("  •  ")
-                    Text(meta, color = TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                items(mergedVideos, key = { it.id }) { video ->
+                    ProVideoCard(video) { playVideoItem(video) }
                 }
             }
         }
@@ -677,8 +878,21 @@ class MainActivity : ComponentActivity() {
                 Surface(color = Color(0xFF1D263B), modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
                         Text(downloadStatusText ?: "", color = AccentBlue, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(4.dp))
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = AccentBlue)
+                        Spacer(Modifier.height(5.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color(0x33FFFFFF))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(downloadProgress.coerceIn(0f, 1f))
+                                    .background(AccentBlue)
+                            )
+                        }
                     }
                 }
             }
@@ -699,8 +913,8 @@ class MainActivity : ComponentActivity() {
                                     contentDescription = activeChannel,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(CircleShape)
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(16.dp))
                                         .background(CardDark)
                                 )
                                 Spacer(Modifier.width(8.dp))
@@ -744,14 +958,42 @@ class MainActivity : ComponentActivity() {
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        item { ActionChip(Icons.Rounded.HighQuality, currentQualityLabel, true) { showQualityDialog = true } }
-                        item { ActionChip(Icons.Rounded.Speed, "${currentSpeed}x") { showSpeedDialog = true } }
+                        item {
+                            ActionChip(
+                                Icons.Rounded.HighQuality,
+                                if (isAudioOnlyMode) "Audio" else currentQualityLabel,
+                                true
+                            ) { showQualityDialog = true }
+                        }
+                        if (activeAudioOnlyUrl != null) {
+                            item {
+                                ActionChip(
+                                    Icons.Rounded.MusicNote,
+                                    if (isAudioOnlyMode) "Video Mode" else "Audio Only",
+                                    isAudioOnlyMode
+                                ) {
+                                    val pos = player.currentPosition
+                                    if (isAudioOnlyMode) {
+                                        lastVideoOption?.let { startOptionInPlayer(it, pos) }
+                                    } else {
+                                        switchToAudioOnly(pos)
+                                    }
+                                }
+                            }
+                        }
+                        item { ActionChip(Icons.Rounded.Speed, "${currentSpeed}x", currentSpeed != 1.0f) { showSpeedDialog = true } }
                         item {
                             ActionChip(
                                 Icons.Rounded.ClosedCaption,
                                 if (currentSubtitleLabel == "Off") "CC" else currentSubtitleLabel,
                                 currentSubtitleLabel != "Off"
                             ) { showSubtitleDialog = true }
+                        }
+                        item {
+                            val timerLabel = sleepRemainingSec?.let { "${(it + 59) / 60}m" } ?: "Timer"
+                            ActionChip(Icons.Rounded.Timer, timerLabel, sleepRemainingSec != null) {
+                                showSleepTimerDialog = true
+                            }
                         }
                         item {
                             ActionChip(Icons.Rounded.SkipNext, if (autoPlayNext) "AutoNext" else "No Next", autoPlayNext) {
@@ -785,7 +1027,8 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
-                        item { ActionChip(Icons.Rounded.Download, "Download HD") { showDownloadDialog = true } }
+                        item { ActionChip(Icons.Rounded.Download, "Download") { showDownloadDialog = true } }
+                        item { ActionChip(Icons.Rounded.Share, "Share") { shareActiveVideo() } }
                         item { ActionChip(Icons.Rounded.Lock, "Lock") { setPlayerTouchLocked(true) } }
                         item { ActionChip(Icons.Rounded.KeyboardArrowDown, "Minimize") { isPlayerVisible = false } }
                         item { ActionChip(Icons.Rounded.Close, "Close") { closePlayer() } }
@@ -803,67 +1046,8 @@ class MainActivity : ComponentActivity() {
                 }
 
                 items(relatedVideos, key = { "rel_${it.id}" }) { rel ->
-                    VideoCard(rel) { playVideoItem(rel) }
+                    ProVideoCard(rel) { playVideoItem(rel) }
                     Spacer(Modifier.height(14.dp))
-                }
-            }
-        }
-    }
-
-    @Composable
-    private fun InfoBadgePill(icon: ImageVector, label: String, tint: Color) {
-        Surface(color = CardDark, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, ChipBorder)) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)) {
-                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(5.dp))
-                Text(label, color = tint, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-            }
-        }
-    }
-
-    @Composable
-    private fun ActionChip(icon: ImageVector, label: String, isHighlighted: Boolean = false, onClick: () -> Unit) {
-        Surface(
-            color = if (isHighlighted) Color(0xFF2B161E) else CardDark,
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, if (isHighlighted) AccentRed else ChipBorder),
-            modifier = Modifier.clickable { onClick() }
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                Icon(icon, contentDescription = label, tint = if (isHighlighted) AccentRed else Color.White, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
-
-    @Composable
-    private fun MiniPlayerBar(player: ExoPlayer, modifier: Modifier = Modifier) {
-        Surface(
-            color = CardDark,
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, ChipBorder),
-            shadowElevation = 8.dp,
-            modifier = modifier
-                .fillMaxWidth()
-                .clickable { isPlayerVisible = true }
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = AccentRed)
-                Spacer(Modifier.width(8.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(activeTitle, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(activeChannel, color = TextSecondary, fontSize = 11.sp, maxLines = 1)
-                }
-                IconButton(onClick = { if (player.isPlaying) player.pause() else player.play() }) {
-                    Icon(
-                        if (isPlayingNow) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = "Play/Pause",
-                        tint = Color.White
-                    )
-                }
-                IconButton(onClick = { closePlayer() }) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
                 }
             }
         }
@@ -891,10 +1075,36 @@ class MainActivity : ComponentActivity() {
                 },
                 update = { pv ->
                     if (pv.player !== player) pv.player = player
+                    pv.resizeMode = if (isZoomed) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
                     pv.useController = !isPipMode && !isTouchLocked
                 },
                 modifier = Modifier.fillMaxSize()
             )
+
+            // Audio-Only মোডে থাম্বনেইল + অডিও ব্যানার
+            if (isAudioOnlyMode && !isPipMode) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xDD0B0B0F)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (!activeThumbnailUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = activeThumbnailUrl,
+                            contentDescription = activeTitle,
+                            contentScale = ContentScale.Crop,
+                            alpha = 0.25f,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = AccentGreen, modifier = Modifier.size(38.dp))
+                        Spacer(Modifier.height(6.dp))
+                        Text("Audio-Only Mode (Data Saver)", color = AccentGreen, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
 
             if (isLoadingStream) {
                 CircularProgressIndicator(color = AccentRed, modifier = Modifier.align(Alignment.Center))
@@ -919,20 +1129,12 @@ class MainActivity : ComponentActivity() {
             }
 
             if (gestureText != null && !isPipMode) {
-                Surface(
-                    color = Color(0xCC14141E),
-                    shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, Color(0x44FFFFFF)),
+                GestureOverlayPill(
+                    text = gestureText ?: "",
+                    progress = gestureProgress,
+                    type = gestureType,
                     modifier = Modifier.align(Alignment.Center)
-                ) {
-                    Text(
-                        text = gestureText ?: "",
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
-                    )
-                }
+                )
             }
 
             if (isTouchLocked && !isPipMode) {
@@ -961,10 +1163,10 @@ class MainActivity : ComponentActivity() {
                 val p = BgPlaybackService.player ?: return false
                 if (e.x < pv.width / 2f) {
                     p.seekBack()
-                    showGesture("-10s")
+                    showGesture("-10s", null, "seek")
                 } else {
                     p.seekForward()
-                    showGesture("+10s")
+                    showGesture("+10s", null, "seek")
                 }
                 return true
             }
@@ -985,13 +1187,13 @@ class MainActivity : ComponentActivity() {
                     val lp = window.attributes
                     lp.screenBrightness = brightnessRatio
                     window.attributes = lp
-                    showGesture("Brightness ${(brightnessRatio * 100).toInt()}%")
+                    showGesture("${(brightnessRatio * 100).toInt()}%", brightnessRatio, "brightness")
                 } else {
                     val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
                     val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                     volumeRatio = (volumeRatio + delta).coerceIn(0.0f, 1.0f)
                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, (volumeRatio * maxVol).toInt(), 0)
-                    showGesture("Volume ${(volumeRatio * 100).toInt()}%")
+                    showGesture("${(volumeRatio * 100).toInt()}%", volumeRatio, "volume")
                 }
                 return true
             }
@@ -999,7 +1201,7 @@ class MainActivity : ComponentActivity() {
 
         pv.setOnTouchListener { _, event ->
             if (isTouchLocked) {
-                if (event.action == MotionEvent.ACTION_UP) showGesture("Locked — Tap Unlock")
+                if (event.action == MotionEvent.ACTION_UP) showGesture("Locked — Tap Unlock", null, "seek")
                 return@setOnTouchListener true
             }
             gestureDetector.onTouchEvent(event)
@@ -1007,8 +1209,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun showGesture(msg: String) {
+    private fun showGesture(msg: String, progress: Float?, type: String) {
         gestureText = msg
+        gestureProgress = progress
+        gestureType = type
         gestureTriggerTime = System.currentTimeMillis()
     }
 
@@ -1017,198 +1221,11 @@ class MainActivity : ComponentActivity() {
         playerViewRef?.useController = !locked
         if (locked) {
             playerViewRef?.hideController()
-            showGesture("Touch Locked")
+            showGesture("Touch Locked", null, "seek")
         } else {
             playerViewRef?.showController()
-            showGesture("Unlocked")
+            showGesture("Unlocked", null, "seek")
         }
-    }
-
-    @Composable
-    private fun QualityPickerDialog() {
-        AlertDialog(
-            onDismissRequest = { showQualityDialog = false },
-            containerColor = SurfaceDark,
-            title = { Text("Video Quality", color = Color.White) },
-            text = {
-                LazyColumn {
-                    items(availableQualities) { opt ->
-                        Text(
-                            opt.label,
-                            color = if (opt.label == currentQualityLabel) AccentRed else Color.White,
-                            fontWeight = if (opt.label == currentQualityLabel) FontWeight.Bold else FontWeight.Normal,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    val pos = BgPlaybackService.player?.currentPosition ?: 0L
-                                    startOptionInPlayer(opt, pos)
-                                    showQualityDialog = false
-                                }
-                                .padding(vertical = 12.dp, horizontal = 8.dp)
-                        )
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showQualityDialog = false }) { Text("Close", color = AccentRed) } }
-        )
-    }
-
-    @Composable
-    private fun SpeedPickerDialog() {
-        val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
-        AlertDialog(
-            onDismissRequest = { showSpeedDialog = false },
-            containerColor = SurfaceDark,
-            title = { Text("Playback Speed", color = Color.White) },
-            text = {
-                Column {
-                    speeds.forEach { sp ->
-                        Text(
-                            text = if (sp == 1.0f) "1.0x (Normal)" else "${sp}x",
-                            color = if (sp == currentSpeed) AccentRed else Color.White,
-                            fontWeight = if (sp == currentSpeed) FontWeight.Bold else FontWeight.Normal,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    currentSpeed = sp
-                                    BgPlaybackService.player?.setPlaybackSpeed(sp)
-                                    showSpeedDialog = false
-                                }
-                                .padding(vertical = 11.dp, horizontal = 8.dp)
-                        )
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showSpeedDialog = false }) { Text("Close", color = AccentRed) } }
-        )
-    }
-
-    @Composable
-    private fun SubtitlePickerDialog() {
-        AlertDialog(
-            onDismissRequest = { showSubtitleDialog = false },
-            containerColor = SurfaceDark,
-            title = { Text("Subtitles (CC)", color = Color.White) },
-            text = {
-                LazyColumn {
-                    item {
-                        Text(
-                            "Off",
-                            color = if (currentSubtitleLabel == "Off") AccentRed else Color.White,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    currentSubtitleLabel = "Off"
-                                    activeCues = emptyList()
-                                    currentSubtitleText = ""
-                                    showSubtitleDialog = false
-                                }
-                                .padding(vertical = 11.dp, horizontal = 8.dp)
-                        )
-                    }
-                    items(availableSubtitles) { sub ->
-                        Text(
-                            sub.label,
-                            color = if (sub.label == currentSubtitleLabel) AccentRed else Color.White,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    currentSubtitleLabel = sub.label
-                                    executor.execute {
-                                        val parsed = YouTubeBackend.fetchAndParseVtt(sub.url)
-                                        runOnUiThread { activeCues = parsed }
-                                    }
-                                    showSubtitleDialog = false
-                                }
-                                .padding(vertical = 11.dp, horizontal = 8.dp)
-                        )
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showSubtitleDialog = false }) { Text("Close", color = AccentRed) } }
-        )
-    }
-
-    @Composable
-    private fun DownloadPickerDialog() {
-        AlertDialog(
-            onDismissRequest = { showDownloadDialog = false },
-            containerColor = SurfaceDark,
-            title = { Text("Download Offline", color = Color.White) },
-            text = {
-                Column {
-                    if (bestHdVideoUrl != null && bestAudioM4aUrl != null) {
-                        Text(
-                            "HD Video ($bestHdLabel MP4) — MediaMuxer",
-                            color = AccentGreen,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    showDownloadDialog = false
-                                    executor.execute {
-                                        YouTubeBackend.downloadAndMuxHdMp4(
-                                            context = applicationContext,
-                                            videoUrl = bestHdVideoUrl!!,
-                                            audioUrl = bestAudioM4aUrl!!,
-                                            title = activeTitle,
-                                            onProgress = { msg -> runOnUiThread { downloadStatusText = msg } },
-                                            onDone = { fileName ->
-                                                runOnUiThread {
-                                                    Toast.makeText(this@MainActivity, "Saved HD: Downloads/$fileName", Toast.LENGTH_LONG).show()
-                                                }
-                                            },
-                                            onError = { err ->
-                                                runOnUiThread {
-                                                    Toast.makeText(this@MainActivity, "HD Error: $err", Toast.LENGTH_LONG).show()
-                                                }
-                                            }
-                                        )
-                                    }
-                                }
-                                .padding(vertical = 12.dp, horizontal = 8.dp)
-                        )
-                    }
-                    if (bestMuxedUrl != null) {
-                        Text(
-                            "Standard Video (360p MP4)",
-                            color = Color.White,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    showDownloadDialog = false
-                                    try {
-                                        val name = YouTubeBackend.startSystemDownload(this@MainActivity, bestMuxedUrl!!, activeTitle, "mp4")
-                                        Toast.makeText(this@MainActivity, "Downloading Downloads/$name", Toast.LENGTH_LONG).show()
-                                    } catch (e: Exception) {
-                                        Toast.makeText(this@MainActivity, "Error: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                                .padding(vertical = 12.dp, horizontal = 8.dp)
-                        )
-                    }
-                    if (bestAudioM4aUrl != null) {
-                        Text(
-                            "Audio Only (M4A)",
-                            color = Color.White,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    showDownloadDialog = false
-                                    try {
-                                        val name = YouTubeBackend.startSystemDownload(this@MainActivity, bestAudioM4aUrl!!, activeTitle, "m4a")
-                                        Toast.makeText(this@MainActivity, "Downloading Downloads/$name", Toast.LENGTH_LONG).show()
-                                    } catch (e: Exception) {
-                                        Toast.makeText(this@MainActivity, "Error: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                                .padding(vertical = 12.dp, horizontal = 8.dp)
-                        )
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showDownloadDialog = false }) { Text("Cancel", color = AccentRed) } }
-        )
     }
 
     private fun loadFeedForCategory(category: String) {
@@ -1255,25 +1272,35 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun playVideoItem(item: VideoItemUi) {
-        playYouTubeById(item.id, item.title, item.channelName, item.avatarUrl)
+        playYouTubeById(item.id, item.title, item.channelName, item.avatarUrl, item.thumbnailUrl)
     }
 
     private fun playYouTubeById(
         videoId: String,
         previewTitle: String,
         previewChannel: String,
-        previewAvatar: String?
+        previewAvatar: String?,
+        previewThumb: String?
     ) {
+        persistCurrentPlaybackPosition()
+
         activeVideoId = videoId
         isPlayerVisible = true
+        hasActiveMedia = true
         isLoadingStream = true
+        isAudioOnlyMode = false
+        playbackProgress = 0f
+
         activeTitle = previewTitle
         activeChannel = previewChannel
         activeAvatarUrl = previewAvatar
+        activeThumbnailUrl = previewThumb
         activeViewsText = ""
         activeDescription = ""
+        activeDurationSec = 0L
         activeVotesText = null
         activeDislikesText = null
+        activeAudioOnlyUrl = null
         sponsorCount = 0
         sponsorSegments = emptyList()
         lastSkippedEndMs = -1L
@@ -1286,6 +1313,8 @@ class MainActivity : ComponentActivity() {
         bestAudioM4aUrl = null
         relatedVideos = emptyList()
 
+        val savedResumePos = WatchHistoryStore.getSavedPosition(this, videoId)
+
         executor.execute {
             try {
                 val bundle = YouTubeBackend.loadStreamBundle(videoId)
@@ -1294,8 +1323,11 @@ class MainActivity : ComponentActivity() {
                     ?: bundle.qualities.firstOrNull()
 
                 runOnUiThread {
+                    if (activeVideoId != videoId) return@runOnUiThread
+
                     isLoadingStream = false
                     availableQualities = bundle.qualities
+                    activeAudioOnlyUrl = bundle.audioOnlyUrl
                     availableSubtitles = bundle.subtitles
                     relatedVideos = bundle.relatedVideos
                     bestHdVideoUrl = bundle.bestHdVideoUrl
@@ -1304,22 +1336,30 @@ class MainActivity : ComponentActivity() {
                     bestAudioM4aUrl = bundle.bestAudioM4aUrl
 
                     activeTitle = bundle.title
-                    BgPlaybackService.currentTitle = bundle.title
                     activeChannel = bundle.channelName
                     activeAvatarUrl = bundle.avatarUrl ?: previewAvatar
+                    activeThumbnailUrl = bundle.historyItem.thumbnailUrl.takeIf { it.isNotBlank() } ?: previewThumb
                     activeViewsText = bundle.viewsText
                     activeDescription = bundle.description
+                    activeDurationSec = bundle.durationSec
 
-                    saveToHistory(bundle.historyItem)
+                    BgPlaybackService.currentTitle = bundle.title
+                    BgPlaybackService.currentChannel = bundle.channelName
+
+                    addOrUpdateHistory(bundle.historyItem.copy(lastPositionMs = savedResumePos))
 
                     if (defaultOption != null) {
-                        startOptionInPlayer(defaultOption, 0L)
+                        startOptionInPlayer(defaultOption, savedResumePos)
+                        if (savedResumePos > 5000L) {
+                            Toast.makeText(this, "Resumed from ${YouTubeBackend.formatDuration(savedResumePos / 1000)}", Toast.LENGTH_SHORT).show()
+                        }
                     } else {
                         Toast.makeText(this, "Stream পাওয়া যায়নি", Toast.LENGTH_SHORT).show()
                     }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
+                    if (activeVideoId != videoId) return@runOnUiThread
                     isLoadingStream = false
                     Toast.makeText(this, "Error: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
                 }
@@ -1328,9 +1368,10 @@ class MainActivity : ComponentActivity() {
 
         executor.execute {
             val segs = YouTubeBackend.fetchSponsorSegments(videoId)
-            sponsorSegments = segs
             val votes = YouTubeBackend.fetchDislikeStats(videoId)
             runOnUiThread {
+                if (activeVideoId != videoId) return@runOnUiThread
+                sponsorSegments = segs
                 sponsorCount = segs.size
                 if (votes != null) {
                     activeVotesText = votes.first
@@ -1342,6 +1383,8 @@ class MainActivity : ComponentActivity() {
 
     @androidx.annotation.OptIn(UnstableApi::class)
     private fun startOptionInPlayer(option: VideoQualityOption, resumePositionMs: Long) {
+        lastVideoOption = option
+        isAudioOnlyMode = false
         val dataSourceFactory = DefaultHttpDataSource.Factory().setUserAgent(YouTubeBackend.USER_AGENT)
 
         val mediaSource: MediaSource = if (option.isHls) {
@@ -1366,61 +1409,76 @@ class MainActivity : ComponentActivity() {
         if (resumePositionMs > 0L) p.seekTo(resumePositionMs)
         p.setPlaybackSpeed(currentSpeed)
         p.playWhenReady = true
+        hasActiveMedia = true
 
         if (bgPlayEnabled) startBgPlaybackService()
     }
 
-    private fun saveToHistory(item: VideoItemUi) {
-        val updated = listOf(item) + historyVideos.filter { it.id != item.id }.take(29)
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun switchToAudioOnly(resumePositionMs: Long) {
+        val url = activeAudioOnlyUrl ?: return
+        isAudioOnlyMode = true
+        val dataSourceFactory = DefaultHttpDataSource.Factory().setUserAgent(YouTubeBackend.USER_AGENT)
+        val aSrc = ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(MediaItem.fromUri(url))
+
+        val p = BgPlaybackService.ensurePlayer(applicationContext)
+        playerViewRef?.player = p
+        p.repeatMode = if (isLooping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        p.setMediaSource(aSrc)
+        p.prepare()
+        if (resumePositionMs > 0L) p.seekTo(resumePositionMs)
+        p.setPlaybackSpeed(currentSpeed)
+        p.playWhenReady = true
+        hasActiveMedia = true
+
+        if (bgPlayEnabled) startBgPlaybackService()
+    }
+
+    private fun addOrUpdateHistory(item: VideoItemUi) {
+        val updated = listOf(item) + historyVideos.filter { it.id != item.id }.take(39)
         historyVideos = updated
-        val arr = JSONArray()
-        for (v in updated) {
-            arr.put(JSONObject().apply {
-                put("id", v.id)
-                put("url", v.url)
-                put("title", v.title)
-                put("channel", v.channelName)
-                put("thumb", v.thumbnailUrl)
-                put("avatar", v.avatarUrl ?: "")
-                put("dur", v.durationSec)
-                put("views", v.viewCount)
-            })
-        }
-        getSharedPreferences("yt_history_v2", Context.MODE_PRIVATE).edit().putString("items", arr.toString()).apply()
+        WatchHistoryStore.saveList(this, updated)
     }
 
-    private fun loadHistoryFromPrefs() {
-        val prefs = getSharedPreferences("yt_history_v2", Context.MODE_PRIVATE)
-        val arr = try { JSONArray(prefs.getString("items", "[]")) } catch (_: Exception) { JSONArray() }
-        val list = mutableListOf<VideoItemUi>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            list.add(
-                VideoItemUi(
-                    id = o.getString("id"),
-                    url = o.getString("url"),
-                    title = o.getString("title"),
-                    channelName = o.optString("channel", "YouTube"),
-                    thumbnailUrl = o.optString("thumb", ""),
-                    avatarUrl = o.optString("avatar", "").takeIf { it.isNotBlank() },
-                    durationSec = o.optLong("dur", 0),
-                    viewCount = o.optLong("views", 0),
-                    uploadDate = null
-                )
-            )
+    private fun persistCurrentPlaybackPosition() {
+        val id = activeVideoId ?: return
+        val p = BgPlaybackService.player ?: return
+        val pos = p.currentPosition
+        val dur = p.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: (activeDurationSec * 1000L)
+        if (dur <= 0L) return
+
+        val savedPos = when {
+            pos > (dur * 0.92).toLong() -> 0L // প্রায় শেষ হলে রিসেট
+            pos > 4000L -> pos
+            else -> return
         }
-        historyVideos = list
+        val updated = historyVideos.map { if (it.id == id) it.copy(lastPositionMs = savedPos) else it }
+        historyVideos = updated
+        WatchHistoryStore.saveList(this, updated)
     }
 
-    private fun clearHistory() {
-        historyVideos = emptyList()
-        getSharedPreferences("yt_history_v2", Context.MODE_PRIVATE).edit().remove("items").apply()
+    private fun markActiveVideoFinished() {
+        val id = activeVideoId ?: return
+        val updated = historyVideos.map { if (it.id == id) it.copy(lastPositionMs = 0L) else it }
+        historyVideos = updated
+        WatchHistoryStore.saveList(this, updated)
+    }
+
+    private fun shareActiveVideo() {
+        val id = activeVideoId ?: return
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, activeTitle)
+            putExtra(Intent.EXTRA_TEXT, "$activeTitle\nhttps://youtu.be/$id")
+        }
+        startActivity(Intent.createChooser(sendIntent, "Share Video"))
     }
 
     private fun startBgPlaybackService() {
         val intent = Intent(this, BgPlaybackService::class.java).apply {
             action = BgPlaybackService.ACTION_START_OR_UPDATE
             putExtra(BgPlaybackService.EXTRA_TITLE, activeTitle)
+            putExtra(BgPlaybackService.EXTRA_CHANNEL, activeChannel)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(intent)
@@ -1471,27 +1529,33 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun closePlayer() {
+        persistCurrentPlaybackPosition()
         if (isTouchLocked) setPlayerTouchLocked(false)
         if (isFullscreen) toggleFullscreen(false)
         BgPlaybackService.player?.stop()
         BgPlaybackService.player?.clearMediaItems()
         stopService(Intent(this, BgPlaybackService::class.java))
         isPlayerVisible = false
+        hasActiveMedia = false
+        sleepRemainingSec = null
     }
 
     override fun onStart() {
         super.onStart()
         val p = BgPlaybackService.player
         if (p != null) {
-            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
-                .build()
+            if (!isAudioOnlyMode) {
+                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+                    .build()
+            }
             playerViewRef?.player = p
         }
     }
 
     override fun onStop() {
         super.onStop()
+        persistCurrentPlaybackPosition()
         val isPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
         if (isPip) return
 
