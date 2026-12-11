@@ -1,4 +1,3 @@
-// Created with Wevlo Studio
 package com.wevlo.app
 
 import android.annotation.SuppressLint
@@ -15,6 +14,7 @@ import android.content.pm.ServiceInfo
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat as AndroidMediaFormat
+import android.media.MediaMetadata
 import android.media.MediaMuxer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -61,8 +61,14 @@ data class VideoItemUi(
     val avatarUrl: String?,
     val durationSec: Long,
     val viewCount: Long,
-    val uploadDate: String?
-)
+    val uploadDate: String?,
+    val lastPositionMs: Long = 0L
+) {
+    val watchedProgress: Float
+        get() = if (durationSec > 0 && lastPositionMs > 0) {
+            (lastPositionMs.toFloat() / (durationSec * 1000f)).coerceIn(0f, 1f)
+        } else 0f
+}
 
 data class VideoQualityOption(
     val label: String,
@@ -95,7 +101,9 @@ data class LoadedStreamBundle(
     val avatarUrl: String?,
     val viewsText: String,
     val description: String,
+    val durationSec: Long,
     val qualities: List<VideoQualityOption>,
+    val audioOnlyUrl: String?,
     val subtitles: List<SubtitleOption>,
     val relatedVideos: List<VideoItemUi>,
     val bestHdVideoUrl: String?,
@@ -110,12 +118,22 @@ object YouTubeBackend {
     const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
 
+    @Volatile
+    private var isInitialized = false
+
     fun init() {
-        NewPipe.init(OkHttpDownloader.getInstance())
+        if (!isInitialized) {
+            synchronized(this) {
+                if (!isInitialized) {
+                    NewPipe.init(OkHttpDownloader.getInstance())
+                    isInitialized = true
+                }
+            }
+        }
     }
 
     fun extractYouTubeVideoId(url: String): String? {
-        val uri = Uri.parse(url)
+        val uri = Uri.parse(url.trim())
         val host = uri.host?.lowercase() ?: return null
         if (!host.contains("youtube.com") && !host.contains("youtu.be")) return null
         if (host.contains("youtu.be")) {
@@ -129,14 +147,28 @@ object YouTubeBackend {
         return null
     }
 
+    fun fetchSearchSuggestions(query: String): List<String> {
+        return try {
+            init()
+            ServiceList.YouTube.suggestionExtractor.suggestionList(query).take(8)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     fun searchVideos(query: String): List<VideoItemUi> {
+        init()
         val yt = ServiceList.YouTube
         val handler = yt.searchQHFactory.fromQuery(query, listOf("videos"), "")
         val info = SearchInfo.getInfo(yt, handler)
-        return info.relatedItems.filterIsInstance<StreamInfoItem>().map { it.toUiItem() }
+        return info.relatedItems
+            .filterIsInstance<StreamInfoItem>()
+            .map { it.toUiItem() }
+            .distinctBy { it.id }
     }
 
     fun loadStreamBundle(videoId: String): LoadedStreamBundle {
+        init()
         val watchUrl = "https://www.youtube.com/watch?v=$videoId"
         val info = StreamInfo.getInfo(ServiceList.YouTube, watchUrl)
 
@@ -144,21 +176,29 @@ object YouTubeBackend {
             .filter { it.isUrl }
             .maxByOrNull { it.averageBitrate }
 
-        val m4aAudio = info.audioStreams
+        // MediaMuxer MP4 কন্টেইনারের জন্য শুধু M4A (AAC) অডিও নেওয়া নিরাপদ
+        val strictM4aAudio = info.audioStreams
             .filter { it.isUrl && it.format == MediaFormat.M4A }
-            .maxByOrNull { it.averageBitrate } ?: bestAudio
+            .maxByOrNull { it.averageBitrate }
 
-        val hdMp4 = info.videoOnlyStreams
-            .filter { it.isUrl && it.format == MediaFormat.MPEG_4 }
+        // MediaMuxer কম্প্যাটিবিলিটির জন্য H.264 (avc1) অগ্রাধিকার দেওয়া হয়েছে
+        val mp4Streams = info.videoOnlyStreams
+            .filter { it.isUrl && it.format == MediaFormat.MPEG_4 && parseHeight(it.resolution) <= 1080 }
             .sortedByDescending { parseHeight(it.resolution) }
-            .firstOrNull { parseHeight(it.resolution) <= 1080 }
+
+        val hdMp4 = mp4Streams.firstOrNull {
+            it.codec?.contains("avc", ignoreCase = true) == true
+        } ?: mp4Streams.firstOrNull()
 
         val options = mutableListOf<VideoQualityOption>()
         if (bestAudio != null) {
             val seenHeights = HashSet<Int>()
             val sorted = info.videoOnlyStreams
                 .filter { it.isUrl }
-                .sortedByDescending { parseHeight(it.resolution) }
+                .sortedWith(
+                    compareByDescending<org.schabi.newpipe.extractor.stream.VideoStream> { parseHeight(it.resolution) }
+                        .thenByDescending { it.codec?.contains("avc", ignoreCase = true) == true }
+                )
 
             for (vs in sorted) {
                 val h = parseHeight(vs.resolution)
@@ -185,7 +225,11 @@ object YouTubeBackend {
             .distinctBy { it.displayLanguageName }
             .map { SubtitleOption(it.displayLanguageName, it.content) }
 
-        val related = info.relatedItems.filterIsInstance<StreamInfoItem>().map { it.toUiItem() }
+        val related = info.relatedItems
+            .filterIsInstance<StreamInfoItem>()
+            .map { it.toUiItem() }
+            .distinctBy { it.id }
+
         val thumb = info.thumbnails.maxByOrNull { it.height }?.url ?: ""
         val avatar = info.uploaderAvatars.firstOrNull()?.url
         val channelName = info.uploaderName ?: "YouTube"
@@ -213,13 +257,15 @@ object YouTubeBackend {
             avatarUrl = avatar,
             viewsText = viewsText,
             description = info.description?.content ?: "",
+            durationSec = info.duration,
             qualities = options,
+            audioOnlyUrl = bestAudio?.content,
             subtitles = subs,
             relatedVideos = related,
-            bestHdVideoUrl = hdMp4?.content,
+            bestHdVideoUrl = if (strictM4aAudio != null) hdMp4?.content else null,
             bestHdLabel = hdMp4?.resolution ?: "HD",
             bestMuxedUrl = info.videoStreams.firstOrNull { it.isUrl }?.content,
-            bestAudioM4aUrl = m4aAudio?.content,
+            bestAudioM4aUrl = strictM4aAudio?.content ?: bestAudio?.content,
             historyItem = historyItem
         )
     }
@@ -245,7 +291,8 @@ object YouTubeBackend {
     fun fetchSponsorSegments(videoId: String): List<SponsorSegment> {
         val list = mutableListOf<SponsorSegment>()
         try {
-            val apiUrl = "https://sponsor.ajay.app/api/skipSegments?videoID=$videoId&categories=%5B%22sponsor%22,%22selfpromo%22,%22interaction%22,%22intro%22,%22outro%22%5D"
+            val apiUrl =
+                "https://sponsor.ajay.app/api/skipSegments?videoID=$videoId&categories=%5B%22sponsor%22,%22selfpromo%22,%22interaction%22,%22intro%22,%22outro%22%5D"
             val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 4000
                 readTimeout = 4000
@@ -291,6 +338,7 @@ object YouTubeBackend {
     fun fetchAndParseVtt(url: String): List<SubtitleCue> {
         return try {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                setRequestProperty("User-Agent", USER_AGENT)
                 connectTimeout = 5000
                 readTimeout = 5000
             }
@@ -356,7 +404,7 @@ object YouTubeBackend {
         videoUrl: String,
         audioUrl: String,
         title: String,
-        onProgress: (String?) -> Unit,
+        onProgress: (String?, Float) -> Unit,
         onDone: (String) -> Unit,
         onError: (String) -> Unit
     ) {
@@ -364,23 +412,27 @@ object YouTubeBackend {
         val tempA = File(context.cacheDir, "dl_a_${System.currentTimeMillis()}.m4a")
         val tempOut = File(context.cacheDir, "dl_out_${System.currentTimeMillis()}.mp4")
         try {
-            onProgress("Downloading HD Video...")
-            downloadFileWithProgress(videoUrl, tempV, "Downloading Video", onProgress)
+            onProgress("Downloading HD Video...", 0.05f)
+            downloadFileWithProgress(videoUrl, tempV, "Downloading Video") { msg, p ->
+                onProgress(msg, p * 0.60f)
+            }
 
-            onProgress("Downloading Audio...")
-            downloadFileWithProgress(audioUrl, tempA, "Downloading Audio", onProgress)
+            onProgress("Downloading Audio...", 0.62f)
+            downloadFileWithProgress(audioUrl, tempA, "Downloading Audio") { msg, p ->
+                onProgress(msg, 0.60f + p * 0.25f)
+            }
 
-            onProgress("Merging HD MP4 (MediaMuxer)...")
+            onProgress("Merging HD MP4 (MediaMuxer)...", 0.90f)
             muxVideoAndAudio(tempV.absolutePath, tempA.absolutePath, tempOut.absolutePath)
 
             val safeName = title.replace(Regex("[^a-zA-Z0-9._ -]"), "_").take(50)
             val finalName = "${safeName}_HD_${System.currentTimeMillis()}.mp4"
             saveFileToDownloads(context, tempOut, finalName, "video/mp4")
 
-            onProgress(null)
+            onProgress(null, 1f)
             onDone(finalName)
         } catch (e: Exception) {
-            onProgress(null)
+            onProgress(null, 0f)
             onError(e.localizedMessage ?: "Download failed")
         } finally {
             tempV.delete()
@@ -393,7 +445,7 @@ object YouTubeBackend {
         urlStr: String,
         dest: File,
         label: String,
-        onProgress: (String?) -> Unit
+        onProgress: (String, Float) -> Unit
     ) {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             setRequestProperty("User-Agent", USER_AGENT)
@@ -413,9 +465,9 @@ object YouTubeBackend {
                     copied += read
                     if (total > 0) {
                         val pct = ((copied * 100) / total).toInt()
-                        if (pct != lastPct && pct % 5 == 0) {
+                        if (pct != lastPct && pct % 4 == 0) {
                             lastPct = pct
-                            onProgress("$label: $pct%")
+                            onProgress("$label: $pct%", copied.toFloat() / total.toFloat())
                         }
                     }
                 }
@@ -516,6 +568,7 @@ object YouTubeBackend {
         val safeName = title.replace(Regex("[^a-zA-Z0-9._ -]"), "_").take(50)
         val fileName = "${safeName}_${System.currentTimeMillis()}.$ext"
         val req = DownloadManager.Request(Uri.parse(url))
+            .addRequestHeader("User-Agent", USER_AGENT)
             .setTitle(title)
             .setDescription("Downloading $ext...")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
@@ -544,19 +597,85 @@ object YouTubeBackend {
     }
 }
 
+object WatchHistoryStore {
+    private const val PREF_NAME = "yt_history_v3"
+    private const val KEY_ITEMS = "items"
+
+    fun load(context: Context): List<VideoItemUi> {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val arr = try {
+            JSONArray(prefs.getString(KEY_ITEMS, "[]"))
+        } catch (_: Exception) {
+            JSONArray()
+        }
+        val list = mutableListOf<VideoItemUi>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            list.add(
+                VideoItemUi(
+                    id = o.getString("id"),
+                    url = o.getString("url"),
+                    title = o.getString("title"),
+                    channelName = o.optString("channel", "YouTube"),
+                    thumbnailUrl = o.optString("thumb", ""),
+                    avatarUrl = o.optString("avatar", "").takeIf { it.isNotBlank() },
+                    durationSec = o.optLong("dur", 0),
+                    viewCount = o.optLong("views", 0),
+                    uploadDate = o.optString("date", "").takeIf { it.isNotBlank() },
+                    lastPositionMs = o.optLong("pos", 0L)
+                )
+            )
+        }
+        return list.distinctBy { it.id }
+    }
+
+    fun saveList(context: Context, items: List<VideoItemUi>) {
+        val arr = JSONArray()
+        for (v in items.distinctBy { it.id }.take(40)) {
+            arr.put(JSONObject().apply {
+                put("id", v.id)
+                put("url", v.url)
+                put("title", v.title)
+                put("channel", v.channelName)
+                put("thumb", v.thumbnailUrl)
+                put("avatar", v.avatarUrl ?: "")
+                put("dur", v.durationSec)
+                put("views", v.viewCount)
+                put("date", v.uploadDate ?: "")
+                put("pos", v.lastPositionMs)
+            })
+        }
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_ITEMS, arr.toString())
+            .apply()
+    }
+
+    fun getSavedPosition(context: Context, videoId: String): Long {
+        return load(context).firstOrNull { it.id == videoId }?.lastPositionMs ?: 0L
+    }
+
+    fun clear(context: Context) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().remove(KEY_ITEMS).apply()
+    }
+}
+
 class BgPlaybackService : Service() {
 
     private var mediaSession: MediaSession? = null
+    private var servicePlayerListener: Player.Listener? = null
 
     companion object {
         const val ACTION_START_OR_UPDATE = "BG_START"
         const val ACTION_TOGGLE = "BG_TOGGLE"
         const val ACTION_STOP = "BG_STOP"
         const val EXTRA_TITLE = "extra_title"
+        const val EXTRA_CHANNEL = "extra_channel"
         private const val CHANNEL_ID = "bg_playback_channel"
         private const val NOTIF_ID = 202
 
         var currentTitle: String = "WevloTube"
+        var currentChannel: String = "Ad-Free Player"
         var player: ExoPlayer? = null
         var onCloseFromNotification: (() -> Unit)? = null
         var onPlaybackEnded: (() -> Unit)? = null
@@ -587,7 +706,7 @@ class BgPlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        ensurePlayer(applicationContext)
+        val p = ensurePlayer(applicationContext)
 
         val session = MediaSession(this, "WevloTubeMediaSession").apply {
             setCallback(object : MediaSession.Callback() {
@@ -595,10 +714,17 @@ class BgPlaybackService : Service() {
                     player?.play()
                     refreshNotification()
                 }
+
                 override fun onPause() {
                     player?.pause()
                     refreshNotification()
                 }
+
+                override fun onSeekTo(pos: Long) {
+                    player?.seekTo(pos)
+                    refreshNotification()
+                }
+
                 override fun onStop() {
                     stopPlaybackAndService()
                 }
@@ -607,18 +733,22 @@ class BgPlaybackService : Service() {
         }
         mediaSession = session
 
-        player?.addListener(object : Player.Listener {
+        val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 onIsPlayingChanged?.invoke(isPlaying)
                 refreshNotification()
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) {
+                if (playbackState == Player.STATE_READY) {
+                    refreshNotification()
+                } else if (playbackState == Player.STATE_ENDED) {
                     onPlaybackEnded?.invoke()
                 }
             }
-        })
+        }
+        servicePlayerListener = listener
+        p.addListener(listener)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -638,8 +768,8 @@ class BgPlaybackService : Service() {
                 return START_NOT_STICKY
             }
         }
-        val title = intent?.getStringExtra(EXTRA_TITLE)
-        if (!title.isNullOrBlank()) currentTitle = title
+        intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() }?.let { currentTitle = it }
+        intent?.getStringExtra(EXTRA_CHANNEL)?.takeIf { it.isNotBlank() }?.let { currentChannel = it }
         refreshNotification()
         return START_STICKY
     }
@@ -660,19 +790,29 @@ class BgPlaybackService : Service() {
     private fun refreshNotification() {
         val p = player
         val isPlaying = p?.isPlaying == true
-        val pos = p?.currentPosition ?: 0L
+        val pos = p?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        val dur = p?.duration?.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
+
+        mediaSession?.setMetadata(
+            MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, currentChannel)
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, dur)
+                .build()
+        )
 
         val state = PlaybackState.Builder()
             .setActions(
                 PlaybackState.ACTION_PLAY or
                     PlaybackState.ACTION_PAUSE or
                     PlaybackState.ACTION_PLAY_PAUSE or
+                    PlaybackState.ACTION_SEEK_TO or
                     PlaybackState.ACTION_STOP
             )
             .setState(
                 if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
                 pos,
-                1.0f
+                p?.playbackParameters?.speed ?: 1.0f
             )
             .build()
         mediaSession?.setPlaybackState(state)
@@ -702,7 +842,7 @@ class BgPlaybackService : Service() {
         @Suppress("DEPRECATION")
         val notification = builder
             .setContentTitle(currentTitle)
-            .setContentText(if (isPlaying) "Playing in background" else "Paused")
+            .setContentText(currentChannel)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(openAppIntent)
             .setStyle(style)
@@ -723,6 +863,8 @@ class BgPlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        servicePlayerListener?.let { player?.removeListener(it) }
+        servicePlayerListener = null
         mediaSession?.isActive = false
         mediaSession?.release()
         mediaSession = null
@@ -736,10 +878,17 @@ class OkHttpDownloader private constructor() : Downloader() {
 
     private val client = OkHttpClient.Builder()
         .readTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
         .build()
 
     override fun execute(request: Request): Response {
-        val body: RequestBody? = request.dataToSend()?.toRequestBody(null)
+        val rawData = request.dataToSend()
+        val body: RequestBody? = when {
+            rawData != null -> rawData.toRequestBody(null)
+            request.httpMethod().equals("POST", ignoreCase = true) -> ByteArray(0).toRequestBody(null)
+            else -> null
+        }
+
         val builder = okhttp3.Request.Builder()
             .method(request.httpMethod(), body)
             .url(request.url())
