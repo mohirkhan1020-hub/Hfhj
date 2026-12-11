@@ -40,9 +40,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ClosedCaption
@@ -57,7 +59,6 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -71,6 +72,9 @@ import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.ZoomOutMap
+import androidx.compose.material.pullrefresh.PullRefreshIndicator
+import androidx.compose.material.pullrefresh.pullRefresh
+import androidx.compose.material.pullrefresh.rememberPullRefreshState
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -89,12 +93,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -111,7 +118,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -123,6 +132,8 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
+import org.schabi.newpipe.extractor.Page
+import org.schabi.newpipe.extractor.linkhandler.SearchQueryHandler
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
@@ -132,13 +143,23 @@ class MainActivity : ComponentActivity() {
     private var playerViewRef: PlayerView? = null
 
     private var selectedTab by mutableIntStateOf(0)
-    private var selectedCategory by mutableStateOf("Popular")
+    private var selectedCategory by mutableStateOf("For You")
+    private var homeRefreshCount by mutableIntStateOf(0)
     private var searchQuery by mutableStateOf("")
     private var searchSuggestions by mutableStateOf<List<String>>(emptyList())
     private var showSuggestions by mutableStateOf(false)
 
     private var homeVideos by mutableStateOf<List<VideoItemUi>>(emptyList())
+    private var homeHandler: SearchQueryHandler? = null
+    private var homeNextPage by mutableStateOf<Page?>(null)
+    private var isRefreshingHome by mutableStateOf(false)
+    private var isLoadingMoreHome by mutableStateOf(false)
+
     private var searchVideos by mutableStateOf<List<VideoItemUi>>(emptyList())
+    private var searchHandler: SearchQueryHandler? = null
+    private var searchNextPage by mutableStateOf<Page?>(null)
+    private var isLoadingMoreSearch by mutableStateOf(false)
+
     private var historyVideos by mutableStateOf<List<VideoItemUi>>(emptyList())
     private var isLoadingFeed by mutableStateOf(false)
     private var feedError by mutableStateOf<String?>(null)
@@ -166,6 +187,7 @@ class MainActivity : ComponentActivity() {
     private var activeAudioOnlyUrl by mutableStateOf<String?>(null)
     private var isAudioOnlyMode by mutableStateOf(false)
     private var lastVideoOption by mutableStateOf<VideoQualityOption?>(null)
+    private var failedQualityLabels = mutableSetOf<String>()
 
     private var currentSpeed by mutableFloatStateOf(1.0f)
     private var playbackProgress by mutableFloatStateOf(0f)
@@ -209,7 +231,7 @@ class MainActivity : ComponentActivity() {
     private var brightnessRatio = 0.5f
     private var volumeRatio = 0.5f
 
-    private val categories = listOf("Popular", "Music", "Gaming", "Tech", "Bangla", "News", "Sports")
+    private val categories = listOf("For You", "Music", "Bangla", "Gaming", "Tech", "News", "Sports")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -224,6 +246,7 @@ class MainActivity : ComponentActivity() {
             hasActiveMedia = true
             activeTitle = BgPlaybackService.currentTitle
             activeChannel = BgPlaybackService.currentChannel
+            activeThumbnailUrl = BgPlaybackService.currentThumbnailUrl
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -248,6 +271,12 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        BgPlaybackService.onNextFromNotification = {
+            runOnUiThread {
+                relatedVideos.firstOrNull()?.let { playVideoItem(it) }
+            }
+        }
+
         BgPlaybackService.onCloseFromNotification = {
             runOnUiThread {
                 persistCurrentPlaybackPosition()
@@ -268,7 +297,7 @@ class MainActivity : ComponentActivity() {
         }
 
         historyVideos = WatchHistoryStore.load(this)
-        loadFeedForCategory(selectedCategory)
+        loadHomeFeed(selectedCategory, isPullRefresh = false)
         handleIncomingIntent(intent)
 
         setContent {
@@ -309,7 +338,31 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun WevloTubeApp(player: ExoPlayer) {
-        // লাইভ সার্চ সাজেশন (Debounce সহ)
+        // স্ট্রিম এরর বা ভিডিও কোডেক সাপোর্ট না করলে অটো Fallback (যেন শুধু অডিও না বাজে)
+        DisposableEffect(player) {
+            val fallbackListener = object : Player.Listener {
+                override fun onPlayerError(error: PlaybackException) {
+                    if (!isAudioOnlyMode && hasActiveMedia) {
+                        tryFallbackStream(player.currentPosition)
+                    }
+                }
+
+                override fun onTracksChanged(tracks: Tracks) {
+                    if (!isAudioOnlyMode && hasActiveMedia && player.playbackState == Player.STATE_READY) {
+                        val hasVideoGroup = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }
+                        val hasSelectedVideo = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+                        if (hasVideoGroup && !hasSelectedVideo) {
+                            // হার্ডওয়্যার ডিকোডার এই ভিডিও কোডেক চালাতে পারেনি -> অটো H.264/Muxed-এ সুইচ
+                            tryFallbackStream(player.currentPosition)
+                        }
+                    }
+                }
+            }
+            player.addListener(fallbackListener)
+            onDispose { player.removeListener(fallbackListener) }
+        }
+
+        // লাইভ সার্চ সাজেশন (Debounce)
         LaunchedEffect(searchQuery) {
             val q = searchQuery.trim()
             if (q.length < 2) {
@@ -349,7 +402,7 @@ class MainActivity : ComponentActivity() {
                         }
 
                         tickCount++
-                        if (tickCount % 20 == 0) { // প্রতি ৫ সেকেন্ডে পজিশন সেভ
+                        if (tickCount % 20 == 0) {
                             persistCurrentPlaybackPosition()
                         }
                     }
@@ -365,7 +418,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Sleep Timer কাউন্টডাউন লুপ
+        // Sleep Timer কাউন্টডাউন
         LaunchedEffect(sleepRemainingSec) {
             val rem = sleepRemainingSec ?: return@LaunchedEffect
             if (rem <= 0) {
@@ -626,7 +679,7 @@ class MainActivity : ComponentActivity() {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -647,7 +700,7 @@ class MainActivity : ComponentActivity() {
                     border = BorderStroke(1.dp, Color(0xFF22543D))
                 ) {
                     Text(
-                        "PRO • AD-FREE",
+                        "AD-FREE",
                         color = AccentGreen,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -655,6 +708,14 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 Spacer(Modifier.weight(1f))
+                if (selectedTab == 0) {
+                    IconButton(onClick = {
+                        homeRefreshCount++
+                        loadHomeFeed(selectedCategory, isPullRefresh = true)
+                    }) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Feed", tint = Color.White)
+                    }
+                }
                 IconButton(onClick = { selectedTab = 1 }) {
                     Icon(Icons.Rounded.Search, contentDescription = "Search", tint = Color.White)
                 }
@@ -662,8 +723,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalMaterialApi::class)
     @Composable
     private fun HomeFeedScreen() {
+        val pullRefreshState = rememberPullRefreshState(
+            refreshing = isRefreshingHome,
+            onRefresh = {
+                homeRefreshCount++
+                loadHomeFeed(selectedCategory, isPullRefresh = true)
+            }
+        )
+
         Column(modifier = Modifier.fillMaxSize()) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
@@ -676,8 +746,14 @@ class MainActivity : ComponentActivity() {
                         color = if (selected) AccentRed else CardDark,
                         border = BorderStroke(1.dp, if (selected) AccentRed else ChipBorder),
                         modifier = Modifier.clickable {
-                            selectedCategory = cat
-                            loadFeedForCategory(cat)
+                            if (selectedCategory == cat) {
+                                homeRefreshCount++
+                                loadHomeFeed(cat, isPullRefresh = true)
+                            } else {
+                                selectedCategory = cat
+                                homeRefreshCount++
+                                loadHomeFeed(cat, isPullRefresh = false)
+                            }
                         }
                     ) {
                         Text(
@@ -690,13 +766,31 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            VideoListBody(
-                videos = homeVideos,
-                isLoading = isLoadingFeed,
-                error = feedError,
-                emptyText = "লোড হচ্ছে...",
-                onRetry = { loadFeedForCategory(selectedCategory) }
-            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pullRefresh(pullRefreshState)
+            ) {
+                VideoListBody(
+                    videos = homeVideos,
+                    isLoading = isLoadingFeed && !isRefreshingHome,
+                    isLoadingMore = isLoadingMoreHome,
+                    hasMore = homeNextPage != null,
+                    error = feedError,
+                    emptyText = "লোড হচ্ছে...",
+                    onLoadMore = { loadMoreHomeFeed() },
+                    onRetry = { loadHomeFeed(selectedCategory, isPullRefresh = false) }
+                )
+
+                PullRefreshIndicator(
+                    refreshing = isRefreshingHome,
+                    state = pullRefreshState,
+                    backgroundColor = CardDark,
+                    contentColor = AccentRed,
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
+            }
         }
     }
 
@@ -778,8 +872,11 @@ class MainActivity : ComponentActivity() {
                 VideoListBody(
                     videos = searchVideos,
                     isLoading = isLoadingFeed,
+                    isLoadingMore = isLoadingMoreSearch,
+                    hasMore = searchNextPage != null,
                     error = feedError,
                     emptyText = "উপরের বক্সে যেকোনো ভিডিও সার্চ করুন",
+                    onLoadMore = { loadMoreSearchFeed() },
                     onRetry = { if (searchQuery.isNotBlank()) performSearch(searchQuery.trim()) }
                 )
             }
@@ -811,8 +908,11 @@ class MainActivity : ComponentActivity() {
             VideoListBody(
                 videos = historyVideos,
                 isLoading = false,
+                isLoadingMore = false,
+                hasMore = false,
                 error = null,
                 emptyText = "এখনো কোনো ভিডিও দেখা হয়নি",
+                onLoadMore = null,
                 onRetry = null
             )
         }
@@ -822,8 +922,11 @@ class MainActivity : ComponentActivity() {
     private fun VideoListBody(
         videos: List<VideoItemUi>,
         isLoading: Boolean,
+        isLoadingMore: Boolean,
+        hasMore: Boolean,
         error: String?,
         emptyText: String,
+        onLoadMore: (() -> Unit)?,
         onRetry: (() -> Unit)?
     ) {
         val progressMap = historyVideos.associateBy({ it.id }, { it.lastPositionMs })
@@ -832,8 +935,23 @@ class MainActivity : ComponentActivity() {
             if (saved > 0L) v.copy(lastPositionMs = saved) else v
         }
 
+        val listState = rememberLazyListState()
+        val shouldLoadMore by remember(mergedVideos.size, hasMore, isLoadingMore) {
+            derivedStateOf {
+                if (!hasMore || isLoadingMore || mergedVideos.isEmpty()) return@derivedStateOf false
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= mergedVideos.size - 3
+            }
+        }
+
+        LaunchedEffect(shouldLoadMore) {
+            if (shouldLoadMore) {
+                onLoadMore?.invoke()
+            }
+        }
+
         when {
-            isLoading -> ShimmerVideoList()
+            isLoading && mergedVideos.isEmpty() -> ShimmerVideoList()
             error != null && mergedVideos.isEmpty() -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
                     Text(error, color = TextSecondary, textAlign = TextAlign.Center)
@@ -854,11 +972,17 @@ class MainActivity : ComponentActivity() {
                 Text(emptyText, color = TextSecondary)
             }
             else -> LazyColumn(
+                state = listState,
                 contentPadding = PaddingValues(bottom = if (hasActiveMedia) 92.dp else 20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 items(mergedVideos, key = { it.id }) { video ->
                     ProVideoCard(video) { playVideoItem(video) }
+                }
+                if (isLoadingMore) {
+                    item(key = "load_more_footer") {
+                        LoadMoreFooter()
+                    }
                 }
             }
         }
@@ -1057,6 +1181,17 @@ class MainActivity : ComponentActivity() {
     @androidx.annotation.OptIn(UnstableApi::class)
     @Composable
     private fun NativeVideoPlayerBox(player: ExoPlayer, modifier: Modifier) {
+        var localPv by remember { mutableStateOf<PlayerView?>(null) }
+
+        DisposableEffect(player) {
+            onDispose {
+                localPv?.player = null
+                if (playerViewRef === localPv) {
+                    playerViewRef = null
+                }
+            }
+        }
+
         Box(modifier = modifier.background(Color.Black)) {
             AndroidView(
                 factory = { ctx ->
@@ -1070,6 +1205,7 @@ class MainActivity : ComponentActivity() {
                         setFullscreenButtonClickListener { shouldEnter -> toggleFullscreen(shouldEnter) }
                         this.player = player
                         attachGestureDetector(this)
+                        localPv = this
                         playerViewRef = this
                     }
                 },
@@ -1077,11 +1213,12 @@ class MainActivity : ComponentActivity() {
                     if (pv.player !== player) pv.player = player
                     pv.resizeMode = if (isZoomed) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
                     pv.useController = !isPipMode && !isTouchLocked
+                    localPv = pv
+                    playerViewRef = pv
                 },
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Audio-Only মোডে থাম্বনেইল + অডিও ব্যানার
             if (isAudioOnlyMode && !isPipMode) {
                 Box(
                     modifier = Modifier
@@ -1228,26 +1365,48 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun loadFeedForCategory(category: String) {
-        val query = when (category) {
-            "Popular" -> "trending music tech 2026"
-            "Bangla" -> "bangla natok music tech"
-            else -> "$category latest videos"
-        }
-        isLoadingFeed = true
+    private fun loadHomeFeed(category: String, isPullRefresh: Boolean) {
+        if (isPullRefresh) isRefreshingHome = true else isLoadingFeed = true
         feedError = null
+        val refreshIdx = homeRefreshCount
+        val historySnapshot = historyVideos
+
         executor.execute {
             try {
-                val items = YouTubeBackend.searchVideos(query)
+                val res = YouTubeBackend.fetchHomeFeed(category, historySnapshot, refreshIdx)
                 runOnUiThread {
-                    homeVideos = items
+                    homeVideos = res.items
+                    homeHandler = res.queryHandler
+                    homeNextPage = res.nextPage
                     isLoadingFeed = false
+                    isRefreshingHome = false
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     feedError = "ফিড লোড হয়নি: ${e.localizedMessage}"
                     isLoadingFeed = false
+                    isRefreshingHome = false
                 }
+            }
+        }
+    }
+
+    private fun loadMoreHomeFeed() {
+        val handler = homeHandler ?: return
+        val page = homeNextPage ?: return
+        if (isLoadingMoreHome) return
+        isLoadingMoreHome = true
+
+        executor.execute {
+            try {
+                val (moreItems, next) = YouTubeBackend.loadMorePage(handler, page)
+                runOnUiThread {
+                    homeVideos = (homeVideos + moreItems).distinctBy { it.id }
+                    homeNextPage = next
+                    isLoadingMoreHome = false
+                }
+            } catch (_: Exception) {
+                runOnUiThread { isLoadingMoreHome = false }
             }
         }
     }
@@ -1257,9 +1416,11 @@ class MainActivity : ComponentActivity() {
         feedError = null
         executor.execute {
             try {
-                val items = YouTubeBackend.searchVideos(query)
+                val res = YouTubeBackend.searchVideosPage(query)
                 runOnUiThread {
-                    searchVideos = items
+                    searchVideos = res.items
+                    searchHandler = res.queryHandler
+                    searchNextPage = res.nextPage
                     isLoadingFeed = false
                 }
             } catch (e: Exception) {
@@ -1267,6 +1428,26 @@ class MainActivity : ComponentActivity() {
                     feedError = "Search error: ${e.localizedMessage}"
                     isLoadingFeed = false
                 }
+            }
+        }
+    }
+
+    private fun loadMoreSearchFeed() {
+        val handler = searchHandler ?: return
+        val page = searchNextPage ?: return
+        if (isLoadingMoreSearch) return
+        isLoadingMoreSearch = true
+
+        executor.execute {
+            try {
+                val (moreItems, next) = YouTubeBackend.loadMorePage(handler, page)
+                runOnUiThread {
+                    searchVideos = (searchVideos + moreItems).distinctBy { it.id }
+                    searchNextPage = next
+                    isLoadingMoreSearch = false
+                }
+            } catch (_: Exception) {
+                runOnUiThread { isLoadingMoreSearch = false }
             }
         }
     }
@@ -1290,6 +1471,7 @@ class MainActivity : ComponentActivity() {
         isLoadingStream = true
         isAudioOnlyMode = false
         playbackProgress = 0f
+        failedQualityLabels.clear()
 
         activeTitle = previewTitle
         activeChannel = previewChannel
@@ -1318,8 +1500,9 @@ class MainActivity : ComponentActivity() {
         executor.execute {
             try {
                 val bundle = YouTubeBackend.loadStreamBundle(videoId)
-                val defaultOption = bundle.qualities.firstOrNull { it.height == 720 }
-                    ?: bundle.qualities.firstOrNull { it.height == 480 }
+                val defaultOption = bundle.qualities.firstOrNull { it.height == 720 && it.audioUrl != null }
+                    ?: bundle.qualities.firstOrNull { it.height == 480 && it.audioUrl != null }
+                    ?: bundle.qualities.firstOrNull { it.audioUrl == null && !it.isHls }
                     ?: bundle.qualities.firstOrNull()
 
                 runOnUiThread {
@@ -1345,6 +1528,7 @@ class MainActivity : ComponentActivity() {
 
                     BgPlaybackService.currentTitle = bundle.title
                     BgPlaybackService.currentChannel = bundle.channelName
+                    BgPlaybackService.currentThumbnailUrl = activeThumbnailUrl
 
                     addOrUpdateHistory(bundle.historyItem.copy(lastPositionMs = savedResumePos))
 
@@ -1379,6 +1563,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun tryFallbackStream(resumePositionMs: Long) {
+        failedQualityLabels.add(currentQualityLabel)
+        val fallback = availableQualities.firstOrNull { opt ->
+            opt.label !in failedQualityLabels && (opt.audioUrl == null || opt.isHls)
+        } ?: availableQualities.firstOrNull { opt ->
+            opt.label !in failedQualityLabels
+        } ?: return
+
+        startOptionInPlayer(fallback, resumePositionMs)
     }
 
     @androidx.annotation.OptIn(UnstableApi::class)
@@ -1435,7 +1630,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun addOrUpdateHistory(item: VideoItemUi) {
-        val updated = listOf(item) + historyVideos.filter { it.id != item.id }.take(39)
+        val updated = listOf(item) + historyVideos.filter { it.id != item.id }.take(49)
         historyVideos = updated
         WatchHistoryStore.saveList(this, updated)
     }
@@ -1448,7 +1643,7 @@ class MainActivity : ComponentActivity() {
         if (dur <= 0L) return
 
         val savedPos = when {
-            pos > (dur * 0.92).toLong() -> 0L // প্রায় শেষ হলে রিসেট
+            pos > (dur * 0.92).toLong() -> 0L
             pos > 4000L -> pos
             else -> return
         }
@@ -1479,6 +1674,7 @@ class MainActivity : ComponentActivity() {
             action = BgPlaybackService.ACTION_START_OR_UPDATE
             putExtra(BgPlaybackService.EXTRA_TITLE, activeTitle)
             putExtra(BgPlaybackService.EXTRA_CHANNEL, activeChannel)
+            putExtra(BgPlaybackService.EXTRA_THUMB_URL, activeThumbnailUrl ?: "")
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(intent)
@@ -1544,11 +1740,6 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         val p = BgPlaybackService.player
         if (p != null) {
-            if (!isAudioOnlyMode) {
-                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
-                    .build()
-            }
             playerViewRef?.player = p
         }
     }
@@ -1561,10 +1752,8 @@ class MainActivity : ComponentActivity() {
 
         val p = BgPlaybackService.player
         if (bgPlayEnabled && p != null && p.isPlaying) {
+            // শুধু ভিউ থেকে ডিসকানেক্ট করা হচ্ছে, ভিডিও ট্র্যাক নষ্ট করা হচ্ছে না
             playerViewRef?.player = null
-            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
-                .build()
         } else {
             p?.pause()
             stopService(Intent(this, BgPlaybackService::class.java))
@@ -1575,6 +1764,7 @@ class MainActivity : ComponentActivity() {
         playerViewRef?.player = null
         playerViewRef = null
         BgPlaybackService.onCloseFromNotification = null
+        BgPlaybackService.onNextFromNotification = null
         BgPlaybackService.onPlaybackEnded = null
         BgPlaybackService.onIsPlayingChanged = null
         if (!bgPlayEnabled || BgPlaybackService.player?.isPlaying != true) {
