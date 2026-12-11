@@ -8,11 +8,11 @@ android {
     compileSdk 34
 
     defaultConfig {
-        applicationId "com.wevlo.wevlotube.personal"
+        applicationId "com.wevlos.apps"
         minSdk 24
         targetSdk 34
-        versionCode 3
-        versionName "3.0.0-Personal"
+        versionCode 5
+        versionName "2.0.3"
     }
 
     buildFeatures {
