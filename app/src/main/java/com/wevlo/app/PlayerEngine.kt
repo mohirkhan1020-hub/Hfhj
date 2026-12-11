@@ -11,6 +11,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat as AndroidMediaFormat
@@ -22,6 +24,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.IBinder
+import android.os.PowerManager
 import android.provider.MediaStore
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -35,21 +38,29 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import org.schabi.newpipe.extractor.linkhandler.SearchQueryHandler
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.stream.VideoStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.temporal.ChronoUnit
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 data class VideoItemUi(
@@ -69,6 +80,12 @@ data class VideoItemUi(
             (lastPositionMs.toFloat() / (durationSec * 1000f)).coerceIn(0f, 1f)
         } else 0f
 }
+
+data class FeedPageResult(
+    val items: List<VideoItemUi>,
+    val queryHandler: SearchQueryHandler?,
+    val nextPage: Page?
+)
 
 data class VideoQualityOption(
     val label: String,
@@ -121,6 +138,15 @@ object YouTubeBackend {
     @Volatile
     private var isInitialized = false
 
+    private val downloadClient by lazy {
+        OkHttpClient.Builder()
+            .retryOnConnectionFailure(true)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
     fun init() {
         if (!isInitialized) {
             synchronized(this) {
@@ -156,15 +182,125 @@ object YouTubeBackend {
         }
     }
 
-    fun searchVideos(query: String): List<VideoItemUi> {
+    fun fetchHomeFeed(
+        category: String,
+        history: List<VideoItemUi>,
+        refreshCount: Int
+    ): FeedPageResult {
+        init()
+        val yt = ServiceList.YouTube
+
+        val queryPool = when (category) {
+            "For You" -> {
+                val basePool = listOf(
+                    "latest music video hits 2026",
+                    "bangla new natok song 2026",
+                    "hindi bollywood romantic songs",
+                    "trending tech gadgets review 2026",
+                    "world viral videos today",
+                    "arabic music trends 2026",
+                    "comedy entertainment full video"
+                )
+                val historyTopics = history.take(6).mapNotNull { item ->
+                    val ch = item.channelName.takeIf { it.isNotBlank() && it != "YouTube" }
+                    if (ch != null) "$ch latest" else null
+                }.distinct()
+
+                val combined = (historyTopics + basePool).distinct()
+                combined[refreshCount % combined.size]
+            }
+            "Music" -> listOf(
+                "new hindi bollywood hits 2026",
+                "bangla new music video 2026",
+                "top english pop songs 2026",
+                "lofi chill beats mix",
+                "coke studio bangla hits"
+            ).let { it[refreshCount % it.size] }
+            "Bangla" -> listOf(
+                "bangla new natok 2026",
+                "bangla song official video 2026",
+                "bangla tech review podcast",
+                "bangla comedy drama full"
+            ).let { it[refreshCount % it.size] }
+            "Gaming" -> listOf(
+                "pubg mobile bgmi gameplay 2026",
+                "free fire tournament highlights",
+                "gta 5 pc gaming 4k",
+                "valorant esports highlights"
+            ).let { it[refreshCount % it.size] }
+            "Tech" -> listOf(
+                "smartphone review 2026",
+                "android tips tricks apps 2026",
+                "ai technology news explained",
+                "pc build laptop review 2026"
+            ).let { it[refreshCount % it.size] }
+            "News" -> listOf(
+                "bangladesh latest news today",
+                "world breaking news today",
+                "middle east news live update"
+            ).let { it[refreshCount % it.size] }
+            "Sports" -> listOf(
+                "football match highlights 2026",
+                "cricket match highlights today",
+                "champions league goals highlights"
+            ).let { it[refreshCount % it.size] }
+            else -> "trending videos 2026"
+        }
+
+        val handler = yt.searchQHFactory.fromQuery(queryPool, listOf("videos"), "")
+        val info = SearchInfo.getInfo(yt, handler)
+        val mainItems = info.relatedItems
+            .filterIsInstance<StreamInfoItem>()
+            .map { it.toUiItem() }
+            .distinctBy { it.id }
+
+        // "For You" ফিডে আগের হিস্ট্রির চ্যানেলের সাথে আরেকটি টপিক মিশিয়ে রিয়েল ইউটিউবের মতো ফিল আনা
+        val mixedItems = if (category == "For You" && history.isNotEmpty() && refreshCount > 0) {
+            val extraSeed = history.random().channelName.takeIf { it.isNotBlank() && it != "YouTube" }
+            if (extraSeed != null) {
+                val extra = try {
+                    val h2 = yt.searchQHFactory.fromQuery(extraSeed, listOf("videos"), "")
+                    SearchInfo.getInfo(yt, h2).relatedItems
+                        .filterIsInstance<StreamInfoItem>()
+                        .map { it.toUiItem() }
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                (mainItems + extra).distinctBy { it.id }.shuffled()
+            } else {
+                mainItems.shuffled()
+            }
+        } else {
+            mainItems
+        }
+
+        return FeedPageResult(
+            items = mixedItems,
+            queryHandler = handler,
+            nextPage = info.nextPage
+        )
+    }
+
+    fun searchVideosPage(query: String): FeedPageResult {
         init()
         val yt = ServiceList.YouTube
         val handler = yt.searchQHFactory.fromQuery(query, listOf("videos"), "")
         val info = SearchInfo.getInfo(yt, handler)
-        return info.relatedItems
+        val items = info.relatedItems
             .filterIsInstance<StreamInfoItem>()
             .map { it.toUiItem() }
             .distinctBy { it.id }
+        return FeedPageResult(items, handler, info.nextPage)
+    }
+
+    fun loadMorePage(handler: SearchQueryHandler, page: Page): Pair<List<VideoItemUi>, Page?> {
+        init()
+        val more = SearchInfo.getMoreItems(ServiceList.YouTube, handler, page)
+        val items = more.items
+            .filterIsInstance<StreamInfoItem>()
+            .map { it.toUiItem() }
+            .distinctBy { it.id }
+        return items to more.nextPage
     }
 
     fun loadStreamBundle(videoId: String): LoadedStreamBundle {
@@ -176,28 +312,28 @@ object YouTubeBackend {
             .filter { it.isUrl }
             .maxByOrNull { it.averageBitrate }
 
-        // MediaMuxer MP4 কন্টেইনারের জন্য শুধু M4A (AAC) অডিও নেওয়া নিরাপদ
         val strictM4aAudio = info.audioStreams
             .filter { it.isUrl && it.format == MediaFormat.M4A }
             .maxByOrNull { it.averageBitrate }
 
-        // MediaMuxer কম্প্যাটিবিলিটির জন্য H.264 (avc1) অগ্রাধিকার দেওয়া হয়েছে
         val mp4Streams = info.videoOnlyStreams
             .filter { it.isUrl && it.format == MediaFormat.MPEG_4 && parseHeight(it.resolution) <= 1080 }
-            .sortedByDescending { parseHeight(it.resolution) }
+            .sortedWith(
+                compareByDescending<VideoStream> { parseHeight(it.resolution) }
+                    .thenByDescending { isH264Codec(it.codec) }
+            )
 
-        val hdMp4 = mp4Streams.firstOrNull {
-            it.codec?.contains("avc", ignoreCase = true) == true
-        } ?: mp4Streams.firstOrNull()
+        val hdMp4 = mp4Streams.firstOrNull { isH264Codec(it.codec) } ?: mp4Streams.firstOrNull()
 
         val options = mutableListOf<VideoQualityOption>()
         if (bestAudio != null) {
             val seenHeights = HashSet<Int>()
+            // H.264 (avc1) সবার আগে, তারপর VP9, আর AV1 সবার শেষে — যেন Only-Audio বা কালো স্ক্রিন না হয়
             val sorted = info.videoOnlyStreams
                 .filter { it.isUrl }
                 .sortedWith(
-                    compareByDescending<org.schabi.newpipe.extractor.stream.VideoStream> { parseHeight(it.resolution) }
-                        .thenByDescending { it.codec?.contains("avc", ignoreCase = true) == true }
+                    compareByDescending<VideoStream> { parseHeight(it.resolution) }
+                        .thenByDescending { codecPriorityScore(it.codec, it.format) }
                 )
 
             for (vs in sorted) {
@@ -208,12 +344,11 @@ object YouTubeBackend {
             }
         }
 
-        for (ms in info.videoStreams.filter { it.isUrl }) {
+        // Muxed স্ট্রিমগুলো (যেগুলোতে ভিডিও+অডিও একসাথে থাকে) সবসময় Fallback হিসেবে রাখা হলো
+        for (ms in info.videoStreams.filter { it.isUrl }.sortedByDescending { parseHeight(it.resolution) }) {
             val h = parseHeight(ms.resolution)
             val label = if (h > 0) "${h}p (Muxed)" else ms.resolution
-            if (options.none { it.height == h }) {
-                options.add(VideoQualityOption(label, h, ms.content, null))
-            }
+            options.add(VideoQualityOption(label, h, ms.content, null))
         }
 
         if (!info.hlsUrl.isNullOrEmpty()) {
@@ -233,10 +368,11 @@ object YouTubeBackend {
         val thumb = info.thumbnails.maxByOrNull { it.height }?.url ?: ""
         val avatar = info.uploaderAvatars.firstOrNull()?.url
         val channelName = info.uploaderName ?: "YouTube"
+        val cleanDate = formatUploadDate(info.textualUploadDate)
 
         val viewsText = buildList {
             if (info.viewCount > 0) add("${formatCount(info.viewCount)} views")
-            if (!info.textualUploadDate.isNullOrBlank()) add(info.textualUploadDate)
+            if (!cleanDate.isNullOrBlank()) add(cleanDate)
         }.joinToString("  •  ")
 
         val historyItem = VideoItemUi(
@@ -248,7 +384,7 @@ object YouTubeBackend {
             avatarUrl = avatar,
             durationSec = info.duration,
             viewCount = info.viewCount,
-            uploadDate = info.textualUploadDate
+            uploadDate = cleanDate
         )
 
         return LoadedStreamBundle(
@@ -264,10 +400,26 @@ object YouTubeBackend {
             relatedVideos = related,
             bestHdVideoUrl = if (strictM4aAudio != null) hdMp4?.content else null,
             bestHdLabel = hdMp4?.resolution ?: "HD",
-            bestMuxedUrl = info.videoStreams.firstOrNull { it.isUrl }?.content,
+            bestMuxedUrl = info.videoStreams.filter { it.isUrl }.maxByOrNull { parseHeight(it.resolution) }?.content,
             bestAudioM4aUrl = strictM4aAudio?.content ?: bestAudio?.content,
             historyItem = historyItem
         )
+    }
+
+    private fun isH264Codec(codec: String?): Boolean {
+        val c = codec?.lowercase() ?: return false
+        return c.contains("avc") || c.contains("h264")
+    }
+
+    private fun codecPriorityScore(codec: String?, format: MediaFormat?): Int {
+        val c = codec?.lowercase() ?: ""
+        return when {
+            c.contains("avc") || c.contains("h264") -> 4
+            format == MediaFormat.MPEG_4 && !c.contains("av01") -> 3
+            c.contains("vp9") || c.contains("vp09") -> 2
+            c.contains("av01") || c.contains("av1") -> 0
+            else -> 1
+        }
     }
 
     private fun StreamInfoItem.toUiItem(): VideoItemUi {
@@ -284,8 +436,41 @@ object YouTubeBackend {
             avatarUrl = avatar,
             durationSec = this.duration,
             viewCount = this.viewCount,
-            uploadDate = this.textualUploadDate
+            uploadDate = formatUploadDate(this.textualUploadDate)
         )
+    }
+
+    fun formatUploadDate(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val trimmed = raw.trim()
+        // যদি ISO Timestamp হয় (যেমন: 2026-12-01T22:30:02-08:00), সুন্দর করে দিন/মাস হিসাব করে দেখানো
+        return try {
+            val date = when {
+                trimmed.contains("T") -> OffsetDateTime.parse(trimmed).toLocalDate()
+                Regex("\\d{4}-\\d{2}-\\d{2}").matches(trimmed) -> LocalDate.parse(trimmed)
+                else -> return trimmed
+            }
+            val days = ChronoUnit.DAYS.between(date, LocalDate.now()).coerceAtLeast(0)
+            when {
+                days == 0L -> "Today"
+                days == 1L -> "1 day ago"
+                days < 7L -> "$days days ago"
+                days < 30L -> {
+                    val w = days / 7
+                    if (w == 1L) "1 week ago" else "$w weeks ago"
+                }
+                days < 365L -> {
+                    val m = days / 30
+                    if (m == 1L) "1 month ago" else "$m months ago"
+                }
+                else -> {
+                    val y = days / 365
+                    if (y == 1L) "1 year ago" else "$y years ago"
+                }
+            }
+        } catch (_: Exception) {
+            trimmed
+        }
     }
 
     fun fetchSponsorSegments(videoId: String): List<SponsorSegment> {
@@ -399,6 +584,7 @@ object YouTubeBackend {
         }
     }
 
+    @SuppressLint("WakelockTimeout")
     fun downloadAndMuxHdMp4(
         context: Context,
         videoUrl: String,
@@ -408,21 +594,25 @@ object YouTubeBackend {
         onDone: (String) -> Unit,
         onError: (String) -> Unit
     ) {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WevloTube:HdDownload")
+        wakeLock.acquire(15 * 60 * 1000L)
+
         val tempV = File(context.cacheDir, "dl_v_${System.currentTimeMillis()}.mp4")
         val tempA = File(context.cacheDir, "dl_a_${System.currentTimeMillis()}.m4a")
         val tempOut = File(context.cacheDir, "dl_out_${System.currentTimeMillis()}.mp4")
         try {
-            onProgress("Downloading HD Video...", 0.05f)
-            downloadFileWithProgress(videoUrl, tempV, "Downloading Video") { msg, p ->
+            onProgress("Downloading HD Video...", 0.03f)
+            downloadChunkedWithRetry(videoUrl, tempV, "Downloading Video") { msg, p ->
                 onProgress(msg, p * 0.60f)
             }
 
             onProgress("Downloading Audio...", 0.62f)
-            downloadFileWithProgress(audioUrl, tempA, "Downloading Audio") { msg, p ->
+            downloadChunkedWithRetry(audioUrl, tempA, "Downloading Audio") { msg, p ->
                 onProgress(msg, 0.60f + p * 0.25f)
             }
 
-            onProgress("Merging HD MP4 (MediaMuxer)...", 0.90f)
+            onProgress("Merging HD MP4...", 0.90f)
             muxVideoAndAudio(tempV.absolutePath, tempA.absolutePath, tempOut.absolutePath)
 
             val safeName = title.replace(Regex("[^a-zA-Z0-9._ -]"), "_").take(50)
@@ -438,42 +628,105 @@ object YouTubeBackend {
             tempV.delete()
             tempA.delete()
             tempOut.delete()
+            if (wakeLock.isHeld) wakeLock.release()
         }
     }
 
-    private fun downloadFileWithProgress(
+    private fun probeTotalLength(urlStr: String): Long {
+        val probeReq = okhttp3.Request.Builder()
+            .url(urlStr)
+            .header("User-Agent", USER_AGENT)
+            .header("Range", "bytes=0-0")
+            .build()
+        downloadClient.newCall(probeReq).execute().use { res ->
+            val contentRange = res.header("Content-Range")
+            if (!contentRange.isNullOrBlank() && contentRange.contains("/")) {
+                val total = contentRange.substringAfter("/").trim().toLongOrNull()
+                if (total != null && total > 0) return total
+            }
+            return res.body?.contentLength()?.takeIf { it > 0 } ?: -1L
+        }
+    }
+
+    private fun downloadChunkedWithRetry(
         urlStr: String,
         dest: File,
         label: String,
         onProgress: (String, Float) -> Unit
     ) {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            setRequestProperty("User-Agent", USER_AGENT)
-            connectTimeout = 15000
-            readTimeout = 30000
-        }
-        val total = conn.contentLengthLong
-        conn.inputStream.use { input ->
-            FileOutputStream(dest).use { output ->
-                val buf = ByteArray(16384)
-                var copied = 0L
-                var lastPct = -1
-                while (true) {
-                    val read = input.read(buf)
-                    if (read == -1) break
-                    output.write(buf, 0, read)
-                    copied += read
-                    if (total > 0) {
-                        val pct = ((copied * 100) / total).toInt()
-                        if (pct != lastPct && pct % 4 == 0) {
-                            lastPct = pct
-                            onProgress("$label: $pct%", copied.toFloat() / total.toFloat())
+        val totalBytes = probeTotalLength(urlStr)
+        val chunkSize = 2L * 1024L * 1024L // প্রতি চাঙ্ক ২ MB, এতে সার্ভার কানেকশন ড্রপ করে না
+
+        if (totalBytes <= 0L) {
+            // ফ্যালব্যাক: যদি সাইজ জানা না যায়
+            var attempt = 0
+            while (true) {
+                try {
+                    val req = okhttp3.Request.Builder()
+                        .url(urlStr)
+                        .header("User-Agent", USER_AGENT)
+                        .build()
+                    downloadClient.newCall(req).execute().use { res ->
+                        if (!res.isSuccessful) throw IOException("HTTP ${res.code}")
+                        val stream = res.body?.byteStream() ?: throw IOException("Empty stream")
+                        FileOutputStream(dest, false).use { out ->
+                            stream.copyTo(out, 16384)
                         }
+                    }
+                    return
+                } catch (e: IOException) {
+                    attempt++
+                    if (attempt >= 5) throw e
+                    Thread.sleep(600L * attempt)
+                }
+            }
+        }
+
+        FileOutputStream(dest, false).use { out ->
+            var offset = 0L
+            val buf = ByteArray(16384)
+            var lastPct = -1
+
+            while (offset < totalBytes) {
+                val end = minOf(offset + chunkSize - 1, totalBytes - 1)
+                var attempt = 0
+                var chunkDone = false
+
+                while (!chunkDone) {
+                    try {
+                        val req = okhttp3.Request.Builder()
+                            .url(urlStr)
+                            .header("User-Agent", USER_AGENT)
+                            .header("Range", "bytes=$offset-$end")
+                            .header("Connection", "close")
+                            .build()
+
+                        downloadClient.newCall(req).execute().use { res ->
+                            if (!res.isSuccessful && res.code != 206) {
+                                throw IOException("HTTP ${res.code}")
+                            }
+                            val stream = res.body?.byteStream() ?: throw IOException("Empty body")
+                            while (true) {
+                                val r = stream.read(buf)
+                                if (r == -1) break
+                                out.write(buf, 0, r)
+                                offset += r
+                                val pct = ((offset * 100) / totalBytes).toInt()
+                                if (pct != lastPct && pct % 3 == 0) {
+                                    lastPct = pct
+                                    onProgress("$label: $pct%", offset.toFloat() / totalBytes.toFloat())
+                                }
+                            }
+                            chunkDone = true
+                        }
+                    } catch (e: IOException) {
+                        attempt++
+                        if (attempt >= 6) throw e
+                        Thread.sleep(650L * attempt)
                     }
                 }
             }
         }
-        conn.disconnect()
     }
 
     @SuppressLint("WrongConstant")
@@ -631,7 +884,7 @@ object WatchHistoryStore {
 
     fun saveList(context: Context, items: List<VideoItemUi>) {
         val arr = JSONArray()
-        for (v in items.distinctBy { it.id }.take(40)) {
+        for (v in items.distinctBy { it.id }.take(50)) {
             arr.put(JSONObject().apply {
                 put("id", v.id)
                 put("url", v.url)
@@ -664,20 +917,27 @@ class BgPlaybackService : Service() {
 
     private var mediaSession: MediaSession? = null
     private var servicePlayerListener: Player.Listener? = null
+    private val artworkExecutor = Executors.newSingleThreadExecutor()
+    private var cachedArtUrl: String? = null
+    private var cachedArtBitmap: Bitmap? = null
 
     companion object {
         const val ACTION_START_OR_UPDATE = "BG_START"
         const val ACTION_TOGGLE = "BG_TOGGLE"
+        const val ACTION_NEXT = "BG_NEXT"
         const val ACTION_STOP = "BG_STOP"
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_CHANNEL = "extra_channel"
+        const val EXTRA_THUMB_URL = "extra_thumb"
         private const val CHANNEL_ID = "bg_playback_channel"
         private const val NOTIF_ID = 202
 
         var currentTitle: String = "WevloTube"
         var currentChannel: String = "Ad-Free Player"
+        var currentThumbnailUrl: String? = null
         var player: ExoPlayer? = null
         var onCloseFromNotification: (() -> Unit)? = null
+        var onNextFromNotification: (() -> Unit)? = null
         var onPlaybackEnded: (() -> Unit)? = null
         var onIsPlayingChanged: ((Boolean) -> Unit)? = null
 
@@ -718,6 +978,10 @@ class BgPlaybackService : Service() {
                 override fun onPause() {
                     player?.pause()
                     refreshNotification()
+                }
+
+                override fun onSkipToNext() {
+                    onNextFromNotification?.invoke()
                 }
 
                 override fun onSeekTo(pos: Long) {
@@ -763,6 +1027,10 @@ class BgPlaybackService : Service() {
                 refreshNotification()
                 return START_STICKY
             }
+            ACTION_NEXT -> {
+                onNextFromNotification?.invoke()
+                return START_STICKY
+            }
             ACTION_STOP -> {
                 stopPlaybackAndService()
                 return START_NOT_STICKY
@@ -770,8 +1038,32 @@ class BgPlaybackService : Service() {
         }
         intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() }?.let { currentTitle = it }
         intent?.getStringExtra(EXTRA_CHANNEL)?.takeIf { it.isNotBlank() }?.let { currentChannel = it }
+        intent?.getStringExtra(EXTRA_THUMB_URL)?.takeIf { it.isNotBlank() }?.let { url ->
+            currentThumbnailUrl = url
+            loadArtworkIfNeeded(url)
+        }
         refreshNotification()
         return START_STICKY
+    }
+
+    private fun loadArtworkIfNeeded(url: String) {
+        if (url == cachedArtUrl && cachedArtBitmap != null) return
+        artworkExecutor.execute {
+            try {
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                }
+                val bmp = conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                conn.disconnect()
+                if (bmp != null) {
+                    cachedArtUrl = url
+                    cachedArtBitmap = bmp
+                    refreshNotification()
+                }
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun stopPlaybackAndService() {
@@ -793,19 +1085,24 @@ class BgPlaybackService : Service() {
         val pos = p?.currentPosition?.coerceAtLeast(0L) ?: 0L
         val dur = p?.duration?.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
 
-        mediaSession?.setMetadata(
-            MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, currentChannel)
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, dur)
-                .build()
-        )
+        val metaBuilder = MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle)
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, currentChannel)
+            .putLong(MediaMetadata.METADATA_KEY_DURATION, dur)
+
+        val art = if (cachedArtUrl == currentThumbnailUrl) cachedArtBitmap else null
+        if (art != null) {
+            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art)
+            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ART, art)
+        }
+        mediaSession?.setMetadata(metaBuilder.build())
 
         val state = PlaybackState.Builder()
             .setActions(
                 PlaybackState.ACTION_PLAY or
                     PlaybackState.ACTION_PAUSE or
                     PlaybackState.ACTION_PLAY_PAUSE or
+                    PlaybackState.ACTION_SKIP_TO_NEXT or
                     PlaybackState.ACTION_SEEK_TO or
                     PlaybackState.ACTION_STOP
             )
@@ -821,6 +1118,9 @@ class BgPlaybackService : Service() {
         val openAppIntent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), piFlags)
         val toggleIntent = PendingIntent.getService(
             this, 1, Intent(this, BgPlaybackService::class.java).apply { action = ACTION_TOGGLE }, piFlags
+        )
+        val nextIntent = PendingIntent.getService(
+            this, 3, Intent(this, BgPlaybackService::class.java).apply { action = ACTION_NEXT }, piFlags
         )
         val stopIntent = PendingIntent.getService(
             this, 2, Intent(this, BgPlaybackService::class.java).apply { action = ACTION_STOP }, piFlags
@@ -840,10 +1140,10 @@ class BgPlaybackService : Service() {
             .setShowActionsInCompactView(0, 1)
 
         @Suppress("DEPRECATION")
-        val notification = builder
+        val notificationBuilder = builder
             .setContentTitle(currentTitle)
             .setContentText(currentChannel)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(R.drawable.ic_wevlo_notif)
             .setContentIntent(openAppIntent)
             .setStyle(style)
             .addAction(
@@ -851,9 +1151,15 @@ class BgPlaybackService : Service() {
                 if (isPlaying) "Pause" else "Play",
                 toggleIntent
             )
+            .addAction(android.R.drawable.ic_media_next, "Next", nextIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopIntent)
             .setOngoing(isPlaying)
-            .build()
+
+        if (art != null) {
+            notificationBuilder.setLargeIcon(art)
+        }
+
+        val notification = notificationBuilder.build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
@@ -865,6 +1171,7 @@ class BgPlaybackService : Service() {
     override fun onDestroy() {
         servicePlayerListener?.let { player?.removeListener(it) }
         servicePlayerListener = null
+        artworkExecutor.shutdownNow()
         mediaSession?.isActive = false
         mediaSession?.release()
         mediaSession = null
@@ -877,6 +1184,7 @@ class BgPlaybackService : Service() {
 class OkHttpDownloader private constructor() : Downloader() {
 
     private val client = OkHttpClient.Builder()
+        .retryOnConnectionFailure(true)
         .readTimeout(30, TimeUnit.SECONDS)
         .connectTimeout(15, TimeUnit.SECONDS)
         .build()
