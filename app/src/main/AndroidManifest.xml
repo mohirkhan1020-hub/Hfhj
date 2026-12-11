@@ -1,54 +1,64 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- ইন্টারনেট ও নেটওয়ার্ক স্টেট -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- ব্যাকগ্রাউন্ড প্লেব্যাক ও অ্যান্ড্রয়েড ১৪ ফোরগ্রাউন্ড সার্ভিস -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- অ্যান্ড্রয়েড ৭-৯ ফোনে অফলাইন ডাউনলোডের জন্য -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
     <application
         android:allowBackup="true"
-        android:icon="@drawable/ic_app_logo"
-        android:label="WevloTube"
-        android:roundIcon="@drawable/ic_app_logo"
+        android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@style/Theme.WevloTube">
 
         <activity
             android:name=".MainActivity"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|uiMode"
             android:exported="true"
-            android:launchMode="singleTask"
-            android:supportsPictureInPicture="true"
-            android:windowSoftInputMode="stateHidden|adjustResize">
+            android:launchMode="singleTop"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true">
 
+            <!-- অ্যাপ লঞ্চার -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- অন্য অ্যাপ থেকে YouTube লিংক শেয়ার করে সরাসরি চালানোর জন্য -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
 
+            <!-- ব্রাউজার বা মেসেজ থেকে YouTube লিংকে ক্লিক করলে ওপেন হওয়ার জন্য -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="youtube.com" />
-                <data android:scheme="https" android:host="www.youtube.com" />
-                <data android:scheme="https" android:host="m.youtube.com" />
-                <data android:scheme="https" android:host="youtu.be" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="youtube.com" />
+                <data android:host="www.youtube.com" />
+                <data android:host="m.youtube.com" />
+                <data android:host="youtu.be" />
+                <data android:host="music.youtube.com" />
             </intent-filter>
-
         </activity>
 
+        <!-- ব্যাকগ্রাউন্ড অডিও প্লেব্যাক সার্ভিস -->
         <service
             android:name=".BgPlaybackService"
             android:exported="false"
