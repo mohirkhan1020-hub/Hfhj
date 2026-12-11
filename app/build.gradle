@@ -8,11 +8,11 @@ android {
     compileSdk 34
 
     defaultConfig {
-        applicationId "com.wevlos.apps"
+        applicationId "com.wevlo.wevlotube.personal"
         minSdk 24
         targetSdk 34
-        versionCode 4
-        versionName "2.0.2"
+        versionCode 3
+        versionName "3.0.0-Personal"
     }
 
     buildFeatures {
@@ -44,15 +44,16 @@ dependencies {
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs_nio:2.1.5'
     implementation 'androidx.core:core-ktx:1.13.1'
 
-    // Jetpack Compose + Material 3 + Material Vector Icons
+    // Jetpack Compose + Material 3 + Swipe Pull-to-Refresh (Material) + Vector Icons
     implementation platform('androidx.compose:compose-bom:2024.06.00')
     implementation 'androidx.activity:activity-compose:1.9.3'
     implementation 'androidx.compose.ui:ui'
     implementation 'androidx.compose.foundation:foundation'
+    implementation 'androidx.compose.material:material'
     implementation 'androidx.compose.material3:material3'
     implementation 'androidx.compose.material:material-icons-extended'
 
-    // HD থাম্বনেইল ও চ্যানেল অ্যাভাটার লোডের জন্য Coil
+    // HD থাম্বনেইল, চ্যানেল অ্যাভাটার ও নোটিফিকেশন আর্টওয়ার্ক লোডের জন্য Coil
     implementation 'io.coil-kt:coil-compose:2.7.0'
 
     // NewPipeExtractor & OkHttp
